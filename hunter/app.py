@@ -429,7 +429,7 @@ async def devs(
 async def rules():
     return {
         "rules": [
-            {"field": f, "level": lvl, "reason": r, "reason_ar": safety.to_ar(r)}
+            {"field": f, "level": lvl, "reason": r, "reason_ar": safety.AR.get(r, r)}
             for f, _, lvl, r in safety.RULES
         ],
         "required": safety.REQUIRED,
