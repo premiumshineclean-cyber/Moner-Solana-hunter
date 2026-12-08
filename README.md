@@ -30,43 +30,67 @@
 - 🏆 **المطورون الناجحون**: يتعلّم النظام من كل صيد منشئي العملات التي تجاوزت $1M، وأي إطلاق جديد منهم يحصل على علامة `proven-dev`.
 - 📰 **الأخبار**: CoinDesk، Cointelegraph، Decrypt، The Block، Bitcoin Magazine، Solana News، Google News، Reddit
   (r/solana، r/SolanaMemeCoins، r/CryptoCurrency، r/CryptoMoonShots)، قنوات تيليجرام العامة، وCryptoPanic وX إذا أضفت مفاتيحها.
-- 🤖 **ديسكورد**: `/hunt` `/top` `/token` `/whale_add` `/whale_remove` `/whales` `/devs` `/news` `/status` + تنبيهات تلقائية.
+- 🎛️ **ملفات الفلاتر**: احفظ إعدادات الفلترة بأسماء، واجعل أحدها افتراضيًا للصيد التلقائي.
+- 📊 **المراقبة**: حالة كل مصدر، آخر صيد، الحيتان النشطة، المهام الدورية، التكاملات، وسجل التنبيهات.
+- 🤖 **ديسكورد**: `/hunt [profile]` `/top` `/token` `/profiles` `/whale_add` `/whale_remove` `/whales` `/devs` `/news` `/status` + تنبيهات تلقائية.
 - 📣 تنبيهات أيضًا عبر Discord Webhook و Telegram.
 
-## التشغيل على Railway
-1. أنشئ خدمة من هذا المستودع (Railpack يكتشف Python تلقائيًا؛ `railway.json` يحدد أمر التشغيل وفحص الصحة).
-2. أضف Volume على المسار `/data` (لحفظ السجل، الحيتان، المطورين).
+## التشغيل على Railway (إنتاج)
+1. اربط الخدمة بهذا المستودع وبالفرع الصحيح (Settings → Source). البناء من `Dockerfile` (يضم Atlas CLI).
+2. أضف خدمة **PostgreSQL** في نفس المشروع، وفي متغيرات خدمة التطبيق:
+   `DATABASE_URL=${{Postgres.DATABASE_URL}}`.
+   الترحيلات تُطبَّق تلقائيًا قبل كل نشر (`preDeployCommand` → `scripts/migrate.sh` → `atlas migrate apply`).
+   - بدون `DATABASE_URL` يعمل على SQLite في `/data/hunter.db`: أضف Volume على `/data` واضبط `RAILWAY_RUN_UID=0`.
 3. أضف المتغيرات من `.env.example`. أهمها:
-   - `HELIUS_API_KEY` — مجاني، ويجعل فحص السلسلة أسرع وأدق بكثير من الـ RPC العام.
-   - `DISCORD_BOT_TOKEN` + `DISCORD_NOTIFY_CHANNEL_ID` (+ `DISCORD_GUILD_ID`) — **استخدم تطبيق بوت جديد**:
-     لو استخدمت توكن بوت التداول نفسه، سيستبدل هذا البوت أوامر السلاش الخاصة به.
-     البديل الأبسط: `DISCORD_WEBHOOK_URL` للتنبيهات فقط.
-   - `APP_ACCESS_KEY` — لحماية بدء الصيد وتعديل الحيتان على الموقع العام.
-4. Generate Domain → افتح الرابط.
+   - `APP_ACCESS_KEY`: **ضروري** لحماية بدء الصيد وتعديل الحيتان والملفات على رابط عام.
+   - `HELIUS_API_KEY`: RPC أسرع، وتتبع حيتان شبه لحظي (صفقات مفكوكة من Helius، والرجوع للـ RPC العام عند الفشل).
+   - ديسكورد: **تطبيق بوت جديد** (`DISCORD_BOT_TOKEN` + `DISCORD_NOTIFY_CHANNEL_ID` + `DISCORD_GUILD_ID`)،
+     أو `DISCORD_WEBHOOK_URL` للتنبيهات فقط. لا تستخدم توكن بوت التداول: مزامنة أوامر السلاش ستستبدل أوامره.
+4. فحص الصحة: `/api/ready` (يتحقق من قاعدة البيانات). الإيقاف لطيف: يُلغى الصيد الجاري ويُسجَّل «مُقاطَع».
+5. Generate Domain → افتح الرابط → تبويب **📊 المراقبة**.
+
+## قاعدة البيانات (Atlas، المخطط ككود)
+- الحالة المرغوبة: `schema/schema.sql`. الترحيلات المرقّمة: `migrations/` (مع `atlas.sum`).
+- تغيير المخطط: عدّل `schema/schema.sql` و`schema/sqlite.sql`، ثم
+  `atlas migrate diff <اسم> --env local` ثم `atlas migrate lint --env local --latest 1`.
+- كشف الانحراف: `scripts/drift-check.sh` (يخرج 1 إذا اختلفت القاعدة الحية عن الترحيلات).
+- CI يتحقق من `atlas.sum`، ويفحص آخر ترحيل، ويفشل إذا تغيّر `schema.sql` بدون ترحيل.
+- التفاصيل للمطورين والوكلاء في `AGENTS.md`.
 
 ## تشغيل محلي
 ```bash
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
-pytest -q
+pytest -q                                   # SQLite
+TEST_DATABASE_URL=postgresql://user@localhost/test pytest -q   # + PostgreSQL (يُعاد بناء المخطط من migrations/)
 uvicorn hunter.app:app --reload --port 8080
 ```
 
 ## API
-`POST /api/hunt` · `GET /api/hunt/current` · `GET /api/hunt/latest` · `GET /api/token/{mint}` · `GET /api/news` ·
-`GET|POST /api/whales` · `DELETE /api/whales/{address}` · `POST /api/whales/poll` · `GET /api/devs` · `GET /api/rules` · `GET /api/status`
+الصيد: `POST /api/hunt` (المعاملات، أو `{"params":…, "profile_id":…}`) · `GET /api/hunt/current` · `GET /api/hunt/latest` · `GET /api/hunt/{id}` · `GET /api/hunts`
+ملفات الفلاتر: `GET|POST /api/profiles` · `DELETE /api/profiles/{id}`
+البيانات: `GET /api/token/{mint}` · `GET /api/news` · `POST /api/news/refresh` · `GET /api/devs` · `GET /api/rules` · `GET /api/notifications?since=`
+الحيتان: `GET|POST /api/whales` · `DELETE /api/whales/{address}` · `POST /api/whales/poll`
+المراقبة: `GET /api/health` (حيّ) · `GET /api/ready` (قاعدة البيانات) · `GET /api/overview` · `GET /metrics` (Prometheus)
+
+كل طلب كتابة يحتاج `X-Access-Key` عند ضبط `APP_ACCESS_KEY`، ومحدود بـ `WRITE_RATE_PER_MIN` لكل IP.
+كل استجابة تحمل `X-Request-ID` وترويسات أمان (CSP، منع التأطير)، والسجلات JSON بدون مفاتيح (تُحجب تلقائيًا).
 
 ## البنية
 ```
 hunter/
   config.py        إعدادات من متغيرات البيئة
-  net.py           HTTP مشترك: حدود معدل لكل مزوّد، إعادة محاولة، كاش
-  sources/         dexscreener, geckoterminal, jupiter, rugcheck, solana_rpc, news
-  engine/          hunter (الخط الكامل), safety (القواعد), scoring, whales, devs, models
-  store.py         SQLite
-  notify.py        Discord / Telegram
-  discord_bot.py   أوامر السلاش
-  app.py           FastAPI + المجدولات
+  net.py           HTTP مشترك: حدود معدل لكل مزوّد، إعادة محاولة، كاش، حجب المفاتيح
+  sources/         dexscreener, geckoterminal, jupiter, rugcheck, solana_rpc, helius, news
+  engine/          hunter (الخط الكامل + الملفات), safety, scoring, whales, devs, models
+  store.py         PostgreSQL (pool) أو SQLite، بنفس SQL
+  obs.py           سجلات JSON، معرّف الطلب، ترويسات الأمان، حد معدل الكتابة
+  notify.py        Discord / Telegram + سجل التنبيهات في الموقع
+  discord_bot.py   أوامر السلاش (تطبيق مستقل)
+  app.py           FastAPI + المجدولات + المراقبة
+schema/            المخطط ككود (Atlas) + نسخة SQLite
+migrations/        ترحيلات Atlas
+scripts/           migrate.sh (Railway)، drift-check.sh
 web/               الواجهة (HTML/CSS/JS بدون build)
-tests/             اختبارات بدون إنترنت بحمولات مطابقة للمزوّدين
+tests/             اختبارات بدون إنترنت؛ اختبارات التخزين تعمل على SQLite وPostgreSQL
 ```
