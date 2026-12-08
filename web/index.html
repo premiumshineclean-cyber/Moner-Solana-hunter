@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MONER · صيّاد سولانا</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">◎</div>
+    <div>
+      <div class="brand-name">MONER <span>HUNTER</span></div>
+      <div class="brand-sub">صيّاد عملات سولانا · بيانات حقيقية فقط</div>
+    </div>
+  </div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="hunt" class="active">🎯 الصيد</button>
+    <button data-tab="token">🔎 فحص عملة</button>
+    <button data-tab="whales">🐋 الحيتان</button>
+    <button data-tab="devs">🏆 المطورون الناجحون</button>
+    <button data-tab="news">📰 الأخبار</button>
+    <button data-tab="system">⚙️ النظام</button>
+  </nav>
+  <div class="top-right">
+    <span class="pill" id="pill-auto">…</span>
+    <input id="access-key" type="password" placeholder="مفتاح الوصول">
+  </div>
+</header>
+
+<main>
+  <section id="tab-hunt" class="tab active">
+    <div class="hero card">
+      <div class="hero-text">
+        <h1>اضغط زر الصيد</h1>
+        <p>يجمع آلاف العملات من Jupiter وDexScreener وGeckoTerminal، يفلترها بالأرقام، ثم يفحص الأفضل بعمق:
+          صلاحيات العقد على السلسلة، توزيع الحاملين، قفل السيولة (RugCheck)، صفقات الحيتان، سجل المطوّر، والأخبار.</p>
+        <details class="filters">
+          <summary>إعدادات الفلترة</summary>
+          <div class="grid-filters">
+            <label>أقل سيولة $<input type="number" id="f-min_liq_usd"></label>
+            <label>أقل حجم 24س $<input type="number" id="f-min_vol24_usd"></label>
+            <label>أقل قيمة سوقية $<input type="number" id="f-min_mcap_usd"></label>
+            <label>أعلى قيمة سوقية $<input type="number" id="f-max_mcap_usd"></label>
+            <label>أقصى عمر (ساعات)<input type="number" id="f-max_age_hours"></label>
+            <label>أقل صفقات بالساعة<input type="number" id="f-min_txns_h1"></label>
+            <label>عدد الفحص العميق<input type="number" id="f-deep_limit"></label>
+            <label>حد الكون (عملات)<input type="number" id="f-universe_cap"></label>
+            <label class="chk"><input type="checkbox" id="f-exclude_avoid"> إخفاء العملات المرفوضة</label>
+          </div>
+        </details>
+      </div>
+      <button id="hunt-btn" class="hunt-btn"><span class="ring"></span><span class="lbl">🎯 ابدأ الصيد</span></button>
+    </div>
+
+    <div class="card progress-card hidden" id="progress-card">
+      <div class="progress-head"><span id="prog-stage">…</span><span id="prog-msg"></span></div>
+      <div class="bar"><div id="prog-bar"></div></div>
+      <div class="funnel" id="funnel"></div>
+    </div>
+
+    <div class="card">
+      <div class="results-head">
+        <h2>النتائج <small id="results-meta"></small></h2>
+        <div class="controls">
+          <input id="r-search" placeholder="بحث بالرمز أو العنوان">
+          <div class="chips" id="verdict-chips">
+            <button data-v="" class="on">الكل</button>
+            <button data-v="PASSED">اجتازت</button>
+            <button data-v="CAUTION">حذر</button>
+            <button data-v="INCOMPLETE">ناقصة</button>
+            <button data-v="AVOID">مرفوضة</button>
+          </div>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table id="results">
+          <thead><tr>
+            <th>#</th><th>العملة</th><th data-sort="score">النقاط</th><th>الحكم</th>
+            <th data-sort="mcap">القيمة</th><th data-sort="liq">السيولة</th><th data-sort="vol">حجم 24س</th>
+            <th data-sort="ch1">1س %</th><th>شراء/بيع 1س</th><th data-sort="whale">الحيتان</th><th>إشارات</th><th data-sort="age">العمر</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="empty" id="results-empty">لا توجد نتائج بعد. اضغط زر الصيد.</div>
+      </div>
+      <p class="disclaimer">⚠️ فحص آلي تعليمي، وليس نصيحة مالية. أغلب الميم كوينز تنتهي إلى الصفر.</p>
+    </div>
+  </section>
+
+  <section id="tab-token" class="tab">
+    <div class="card">
+      <h2>فحص عملة بعمق</h2>
+      <form id="token-form" class="row">
+        <input id="token-input" placeholder="عنوان العقد (Mint) على سولانا" dir="ltr">
+        <button class="btn">افحص</button>
+      </form>
+      <div id="token-result"></div>
+    </div>
+  </section>
+
+  <section id="tab-whales" class="tab">
+    <div class="two-col">
+      <div class="card">
+        <h2>المحافظ المتتبَّعة</h2>
+        <form id="whale-form" class="row">
+          <input id="whale-addr" placeholder="عنوان المحفظة" dir="ltr">
+          <input id="whale-label" placeholder="اسم (اختياري)">
+          <button class="btn">تتبّع</button>
+        </form>
+        <div class="row small"><button class="btn ghost" id="whale-poll">تحديث الآن</button></div>
+        <div id="whale-tracked"></div>
+        <h3>حيتان مكتشفة من صفقات كبيرة</h3>
+        <p class="muted">محافظ اشترت بمبالغ كبيرة في العملات المرشحة. للاكتشاف فقط، وليس للنسخ الأعمى.</p>
+        <div id="whale-discovered"></div>
+      </div>
+      <div class="card">
+        <h2>آخر حركات الحيتان</h2>
+        <div id="whale-events" class="feed"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-devs" class="tab">
+    <div class="card">
+      <h2>المطورون الناجحون</h2>
+      <p class="muted">محافظ أطلقت عملات تجاوزت حد النجاح. يتعلّمها النظام تلقائيًا من كل عملية صيد،
+        وأي عملة جديدة من مطوّر ناجح تحصل على علامة proven-dev ونقاط إضافية.</p>
+      <div class="table-wrap"><table id="devs-table"><thead><tr>
+        <th>المطوّر</th><th>أفضل عملة</th><th>أعلى قيمة</th><th>نجاحات</th><th>إطلاقات</th><th>ميتة</th><th>تحديث</th>
+      </tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <section id="tab-news" class="tab">
+    <div class="card">
+      <div class="results-head">
+        <h2>الأخبار ومنصات التواصل <small id="news-meta"></small></h2>
+        <div class="controls">
+          <input id="news-search" placeholder="بحث: solana, $BONK, pump">
+          <select id="news-kind"><option value="">الكل</option><option value="news">أخبار</option><option value="social">تواصل</option></select>
+          <button class="btn ghost" id="news-refresh">تحديث</button>
+        </div>
+      </div>
+      <div id="news-feed" class="feed"></div>
+    </div>
+  </section>
+
+  <section id="tab-system" class="tab">
+    <div class="two-col">
+      <div class="card"><h2>حالة المصادر</h2><div id="sys-sources"></div></div>
+      <div class="card"><h2>قواعد الفحص الأمني</h2><div id="sys-rules"></div></div>
+    </div>
+    <div class="card"><h2>آخر عمليات الصيد</h2><div id="sys-hunts"></div></div>
+  </section>
+</main>
+
+<aside id="drawer" class="drawer hidden">
+  <div class="drawer-inner">
+    <button class="close" id="drawer-close">✕</button>
+    <div id="drawer-body"></div>
+  </div>
+</aside>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

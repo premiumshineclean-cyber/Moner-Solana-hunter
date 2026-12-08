@@ -1,0 +1,4 @@
+fastapi==0.115.14
+uvicorn[standard]==0.56.0
+httpx==0.29.0
+discord.py==2.7.1
