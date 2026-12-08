@@ -1,7 +1,7 @@
 name: image
 
-# Builds the production image and publishes it to GitHub Container Registry, so Railway can deploy
-# it as an image source without needing access to this repository.
+# Builds the production image, publishes it to GitHub Container Registry, then deploys that exact
+# image to Railway. Railway runs the service from the image, so every push to a deploy branch ships.
 on:
   push:
     branches: [main, claude/crypto-hunter-platform-kmmfbk]
@@ -10,6 +10,16 @@ on:
 permissions:
   contents: read
   packages: write
+
+# One deploy at a time; a newer push waits for the running one instead of racing it.
+concurrency:
+  group: deploy-railway
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/premiumshineclean-cyber/moner-solana-hunter
+  RAILWAY_SERVICE_ID: 8dd09018-5473-4f96-887c-238bdc7b66fc
+  RAILWAY_ENVIRONMENT_ID: a504bd80-be5f-47bd-a5cc-3a2cf503259b
 
 jobs:
   publish:
@@ -27,10 +37,42 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/premiumshineclean-cyber/moner-solana-hunter:latest
-            ghcr.io/premiumshineclean-cyber/moner-solana-hunter:${{ github.sha }}
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ github.sha }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.description=Moner Solana Hunter
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # Needs the repository secret RAILWAY_TOKEN: a Railway *project* token for the production
+      # environment (Railway project -> Settings -> Tokens). Without it the image is still published.
+      - name: Deploy to Railway
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RAILWAY_TOKEN:-}" ]; then
+            echo "::warning::RAILWAY_TOKEN secret is not set; image published but not deployed."
+            exit 0
+          fi
+          gql() {
+            local body
+            body=$(curl -sS --fail-with-body https://backboard.railway.com/graphql/v2 \
+              -H "Project-Access-Token: $RAILWAY_TOKEN" -H "Content-Type: application/json" -d "$1")
+            if echo "$body" | jq -e '.errors' >/dev/null; then
+              echo "::error::Railway API: $(echo "$body" | jq -c '.errors')"
+              exit 1
+            fi
+            echo "$body"
+          }
+          # Pin the service to this commit's image, so the deploy pulls exactly what was just built.
+          gql "$(jq -nc --arg s "$RAILWAY_SERVICE_ID" --arg e "$RAILWAY_ENVIRONMENT_ID" --arg i "$IMAGE:$TAG" \
+            '{query: "mutation($s:String!,$e:String!,$i:String!){serviceInstanceUpdate(serviceId:$s,environmentId:$e,input:{source:{image:$i}})}",
+              variables: {s: $s, e: $e, i: $i}}')" >/dev/null
+          out=$(gql "$(jq -nc --arg s "$RAILWAY_SERVICE_ID" --arg e "$RAILWAY_ENVIRONMENT_ID" \
+            '{query: "mutation($s:String!,$e:String!){serviceInstanceDeployV2(serviceId:$s,environmentId:$e)}",
+              variables: {s: $s, e: $e}}')")
+          echo "Deploying $IMAGE:$TAG as Railway deployment $(echo "$out" | jq -r '.data.serviceInstanceDeployV2')"
