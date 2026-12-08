@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import Any
 from urllib.parse import urlparse
@@ -35,8 +36,22 @@ HOST_RPM: dict[str, int] = {
 DEFAULT_RPM = 120
 
 
+_SECRET_RE = re.compile(
+    r"(?i)(api[-_]?key|apikey|auth_token|token|key|secret|password)=([^&\s\"']+)"
+    r"|(Bearer\s+)[A-Za-z0-9._~+/=-]+"
+)
+
+
+def redact(text: str) -> str:
+    """Strip credentials (query-string keys, bearer tokens) from text bound for logs or the UI."""
+    return _SECRET_RE.sub(
+        lambda m: f"{m.group(1)}=***" if m.group(1) else f"{m.group(3)}***", str(text)
+    )
+
+
 class SourceError(Exception):
     def __init__(self, source: str, message: str):
+        message = redact(message)
         super().__init__(f"{source}: {message}")
         self.source = source
 

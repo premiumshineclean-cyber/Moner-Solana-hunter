@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from ..config import settings
-from ..net import SourceError
+from ..net import SourceError, redact
 from ..sources import dexscreener, geckoterminal, jupiter, news, rugcheck, solana_rpc
 from ..store import get_store
 from . import devs, safety, scoring, whales
@@ -71,6 +71,7 @@ class HuntState:
     done: bool = False
     error: str | None = None
     finished: float | None = None
+    profile_id: str | None = None
 
     def set(self, stage: str, progress: float, message: str = "") -> None:
         self.stage, self.progress, self.message = stage, round(progress, 3), message
@@ -78,6 +79,7 @@ class HuntState:
 
 _current: HuntState | None = None
 _lock = asyncio.Lock()
+_tasks: set[asyncio.Task] = set()
 _listeners: list[Any] = []  # async callables(results, state) — notifier hooks
 
 
@@ -272,7 +274,7 @@ async def evaluate(
         "dev-history", devs.profile(creator, t.mint, rc, t.jupiter)
     ) or ({"address": creator} if creator else {})
     if news_items is None:
-        news_items = get_store().news(limit=2000, hours=24)
+        news_items = await get_store().news(limit=2000, hours=24)
     mentions = news.mentions_for(news_items, t.symbol, t.mint)
     ev = {
         "rugcheck": rc,
@@ -281,7 +283,7 @@ async def evaluate(
         "whale_trades": wt,
         "dev": dev,
         "mentions": mentions,
-        "watched_buyers": whales.watched_buyers(t.mint),
+        "watched_buyers": await whales.watched_buyers(t.mint),
     }
     facts = scoring.build_facts(t, ev)
     scr = safety.screen(facts)
@@ -356,28 +358,54 @@ async def inspect_token(mint: str) -> dict[str, Any] | None:
         )
     res = await evaluate(t)
     res.pop("_trades", None)
-    get_store().save_token(res)
+    await get_store().save_token(res)
     return res
 
 
 # ---------------------------------------------------------------- run
+async def resolve_params(
+    params: dict[str, Any] | None, profile_id: str | None
+) -> tuple[HuntParams, str | None]:
+    """Filters = profile (named, or the default profile) overlaid with explicit params."""
+    store = get_store()
+    prof = await store.profile(profile_id) if profile_id else await store.default_profile()
+    if profile_id and prof is None:
+        raise LookupError(f"unknown filter profile {profile_id}")
+    merged = {**((prof or {}).get("params") or {}), **(params or {})}
+    return HuntParams.from_dict(merged), (prof or {}).get("id")
+
+
 async def run_hunt(
-    params: dict[str, Any] | None = None, trigger: str = "manual"
+    params: dict[str, Any] | None = None,
+    trigger: str = "manual",
+    profile_id: str | None = None,
 ) -> HuntState:
     """Start a hunt in the background and return its state immediately (one at a time)."""
     global _current
     if _current and not _current.done:
         return _current
-    p = HuntParams.from_dict(params)
-    state = HuntState(id=uuid.uuid4().hex[:12], trigger=trigger, params=asdict(p))
+    p, used_profile = await resolve_params(params, profile_id)
+    state = HuntState(
+        id=uuid.uuid4().hex[:12], trigger=trigger, params=asdict(p), profile_id=used_profile
+    )
     _current = state
-    asyncio.create_task(_run(state, p))
+    task = asyncio.create_task(_run(state, p))
+    _tasks.add(task)  # keep a reference: the loop holds tasks only weakly
+    task.add_done_callback(_tasks.discard)
     return state
+
+
+async def cancel_running() -> None:
+    """Graceful shutdown: stop an in-flight hunt and record it as interrupted."""
+    for task in list(_tasks):
+        task.cancel()
+    if _tasks:
+        await asyncio.gather(*_tasks, return_exceptions=True)
 
 
 async def _run(state: HuntState, p: HuntParams) -> None:
     store = get_store()
-    store.hunt_start(state.id, state.trigger, state.params)
+    await store.hunt_start(state.id, state.trigger, state.params, state.profile_id)
     async with _lock:
         try:
             universe = await collect_universe(state, p.universe_cap)
@@ -406,10 +434,10 @@ async def _run(state: HuntState, p: HuntParams) -> None:
                 key=lambda t: t.pair.mcap_usd or 0,
                 reverse=True,
             )
-            learned = set(store.kv_get("learned_winners", []))
+            learned = set(await store.kv_get("learned_winners", []))
             fresh_winners = [t for t in winners if t.mint not in learned][:8]
 
-            news_items = store.news(limit=3000, hours=24)
+            news_items = await store.news(limit=3000, hours=24)
             sem = asyncio.Semaphore(4)
             results: list[dict[str, Any]] = []
             done = 0
@@ -430,11 +458,11 @@ async def _run(state: HuntState, p: HuntParams) -> None:
             for w in fresh_winners:
                 await devs.learn_from_winner(w.mint, w.symbol, w.pair.mcap_usd or 0)
                 learned.add(w.mint)
-            store.kv_set("learned_winners", sorted(learned)[-500:])
+            await store.kv_set("learned_winners", sorted(learned)[-500:])
             results = await asyncio.gather(*(deep(t) for t in shortlist))
 
             trades = {r["mint"]: r.pop("_trades") for r in results}
-            whales.record_discovered(
+            state.counts["whales_seen"] = await whales.record_discovered(
                 trades,
                 {r["mint"]: r["symbol"] for r in results},
                 settings.whale_trade_usd * 2,
@@ -448,7 +476,7 @@ async def _run(state: HuntState, p: HuntParams) -> None:
                 safety.VERDICT_AVOID: 3,
             }
             results.sort(key=lambda r: (-r["score"], order.get(r["verdict"], 9)))
-            store.save_results(state.id, results)
+            await store.save_results(state.id, results)
             state.counts["passed_safety"] = sum(
                 1 for r in results if r["verdict"] == safety.VERDICT_PASSED
             )
@@ -461,7 +489,7 @@ async def _run(state: HuntState, p: HuntParams) -> None:
                 f"Ranked {len(results)} tokens from {state.counts.get('universe', 0)} scanned.",
             )
             state.done, state.finished = True, time.time()
-            store.hunt_finish(
+            await store.hunt_finish(
                 state.id, "done", {"counts": state.counts, "sources": state.sources}
             )
             for cb in _listeners:
@@ -469,11 +497,21 @@ async def _run(state: HuntState, p: HuntParams) -> None:
                     await cb(results, state)
                 except Exception:
                     log.exception("hunt listener failed")
+        except asyncio.CancelledError:
+            state.error, state.done, state.finished = "interrupted by shutdown", True, time.time()
+            state.set("error", state.progress, "Hunt interrupted (server shutting down).")
+            await asyncio.shield(
+                store.hunt_finish(
+                    state.id, "error", {"counts": state.counts, "sources": state.sources},
+                    "interrupted by shutdown",
+                )
+            )
+            raise
         except Exception as exc:
             log.exception("hunt %s failed", state.id)
-            state.error, state.done, state.finished = str(exc), True, time.time()
+            state.error, state.done, state.finished = redact(str(exc)), True, time.time()
             state.set("error", state.progress, f"Hunt failed: {exc}")
-            store.hunt_finish(
+            await store.hunt_finish(
                 state.id,
                 "error",
                 {"counts": state.counts, "sources": state.sources},

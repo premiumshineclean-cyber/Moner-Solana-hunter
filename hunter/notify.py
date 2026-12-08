@@ -134,8 +134,13 @@ async def alert_hunt(results: list[dict[str, Any]], state: Any) -> None:
     ]
     sent = 0
     for r in picks[:5]:
-        if store.should_alert(r["mint"], r["score"]):
+        if await store.should_alert(r["mint"], r["score"]):
             await send_embed(token_embed(r))
+            await store.add_notification(
+                "hunt",
+                f"{r.get('symbol') or r['mint'][:6]} · {r['score']:.0f}/100 · {r['verdict']}",
+                {"mint": r["mint"], "score": r["score"], "verdict": r["verdict"], "hunt_id": state.id},
+            )
             sent += 1
     log.info("hunt %s: %d alerts sent", state.id, sent)
 
@@ -148,6 +153,11 @@ async def alert_whale(e: dict[str, Any]) -> None:
         f"Amount: {e.get('token_amount')} · SOL change: {e.get('sol_change')} · ≈ {_usd(e.get('usd_value'))}\n"
         f"[Tx](https://solscan.io/tx/{e.get('signature')}) · [Wallet](https://solscan.io/account/{e['wallet']}) · "
         f"[Chart](https://dexscreener.com/solana/{e.get('mint')})"
+    )
+    await get_store().add_notification(
+        "whale",
+        f"{who} {e['action'].upper()} {e.get('symbol') or (e.get('mint') or '')[:6]}",
+        {k: e.get(k) for k in ("wallet", "mint", "action", "signature", "usd_value", "sol_change", "via")},
     )
     await send_embed(
         {

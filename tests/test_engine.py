@@ -4,9 +4,10 @@ import json
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+
 from hunter import net as net_mod
 from hunter.engine import hunter, safety
-from hunter.store import Store, set_store
+from hunter.store import SQLiteStore, set_store
 
 from . import fixtures as fx
 
@@ -94,14 +95,18 @@ def offline(monkeypatch):
         "hunter.sources.rugcheck",
         "hunter.sources.solana_rpc",
         "hunter.sources.news",
+        "hunter.sources.helius",
     ):
         monkeypatch.setattr(f"{mod}.net", fake)
     monkeypatch.setattr("hunter.net.HOST_RPM", {})
     monkeypatch.setattr("hunter.net.DEFAULT_RPM", 100000)
-    store = Store(":memory:")
+    store = SQLiteStore(":memory:")
+    asyncio.run(store.open())
     set_store(store)
     hunter._current = None
     yield store
+    asyncio.run(store.close())
+    set_store(None)
 
 
 def test_inspect_token_end_to_end(offline):
@@ -148,10 +153,10 @@ def test_full_hunt_and_api(offline):
     state = asyncio.run(go())
     assert state.error is None and state.done
     assert state.counts["universe"] >= 1 and state.counts["deep_checked"] == 1
-    results = offline.hunt_results(state.id)
+    results = asyncio.run(offline.hunt_results(state.id))
     assert results[0]["mint"] == fx.MINT and "_trades" not in results[0]
-    assert offline.devs()[0]["address"] == fx.DEV
-    assert any(w["kind"] == "discovered" for w in offline.wallets())
+    assert asyncio.run(offline.devs())[0]["address"] == fx.DEV
+    assert any(w["kind"] == "discovered" for w in asyncio.run(offline.wallets()))
 
     from hunter.app import app
 

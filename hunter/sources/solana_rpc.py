@@ -143,8 +143,14 @@ def parse_wallet_tx(tx: dict[str, Any], wallet: str) -> dict[str, Any] | None:
     }
 
 
-async def wallet_activity(wallet: str, limit: int = 15) -> list[dict[str, Any]]:
-    sigs = await rpc("getSignaturesForAddress", [wallet, {"limit": limit}], ttl=30)
+async def wallet_activity(
+    wallet: str, limit: int = 15, until: str | None = None
+) -> list[dict[str, Any]]:
+    """Parsed recent transactions, newest first; stops at `until` (the last signature already seen)."""
+    opts: dict[str, Any] = {"limit": limit}
+    if until:
+        opts["until"] = until
+    sigs = await rpc("getSignaturesForAddress", [wallet, opts], ttl=0 if until else 30)
     out = []
     for s in sigs or []:
         if s.get("err"):
@@ -159,5 +165,6 @@ async def wallet_activity(wallet: str, limit: int = 15) -> list[dict[str, Any]]:
         )
         parsed = parse_wallet_tx(tx, wallet)
         if parsed:
+            parsed["via"] = SRC
             out.append(parsed)
     return out

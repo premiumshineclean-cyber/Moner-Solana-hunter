@@ -7,6 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/panel.css">
 </head>
 <body>
 <header class="topbar">
@@ -23,11 +24,12 @@
     <button data-tab="whales">🐋 الحيتان</button>
     <button data-tab="devs">🏆 المطورون الناجحون</button>
     <button data-tab="news">📰 الأخبار</button>
-    <button data-tab="system">⚙️ النظام</button>
+    <button data-tab="system">📊 المراقبة</button>
   </nav>
   <div class="top-right">
     <span class="pill" id="pill-auto">…</span>
-    <input id="access-key" type="password" placeholder="مفتاح الوصول">
+    <button class="bell" id="bell" title="التنبيهات"><span>🔔</span><b id="bell-count" class="hidden">0</b></button>
+    <input id="access-key" type="password" placeholder="مفتاح الوصول" autocomplete="off">
   </div>
 </header>
 
@@ -38,19 +40,31 @@
         <h1>اضغط زر الصيد</h1>
         <p>يجمع آلاف العملات من Jupiter وDexScreener وGeckoTerminal، يفلترها بالأرقام، ثم يفحص الأفضل بعمق:
           صلاحيات العقد على السلسلة، توزيع الحاملين، قفل السيولة (RugCheck)، صفقات الحيتان، سجل المطوّر، والأخبار.</p>
+        <div class="profile-bar">
+          <label>ملف الفلاتر
+            <select id="profile-select"><option value="">— الإعدادات الافتراضية —</option></select>
+          </label>
+          <span class="muted" id="profile-hint"></span>
+        </div>
         <details class="filters">
           <summary>إعدادات الفلترة</summary>
           <div class="grid-filters">
-            <label>أقل سيولة $<input type="number" id="f-min_liq_usd"></label>
-            <label>أقل حجم 24س $<input type="number" id="f-min_vol24_usd"></label>
-            <label>أقل قيمة سوقية $<input type="number" id="f-min_mcap_usd"></label>
-            <label>أعلى قيمة سوقية $<input type="number" id="f-max_mcap_usd"></label>
-            <label>أقصى عمر (ساعات)<input type="number" id="f-max_age_hours"></label>
-            <label>أقل صفقات بالساعة<input type="number" id="f-min_txns_h1"></label>
-            <label>عدد الفحص العميق<input type="number" id="f-deep_limit"></label>
-            <label>حد الكون (عملات)<input type="number" id="f-universe_cap"></label>
+            <label>أقل سيولة $<input type="number" min="0" id="f-min_liq_usd"></label>
+            <label>أقل حجم 24س $<input type="number" min="0" id="f-min_vol24_usd"></label>
+            <label>أقل قيمة سوقية $<input type="number" min="0" id="f-min_mcap_usd"></label>
+            <label>أعلى قيمة سوقية $<input type="number" min="0" id="f-max_mcap_usd"></label>
+            <label>أقصى عمر (ساعات)<input type="number" min="0" id="f-max_age_hours"></label>
+            <label>أقل صفقات بالساعة<input type="number" min="0" id="f-min_txns_h1"></label>
+            <label>عدد الفحص العميق<input type="number" min="1" max="150" id="f-deep_limit"></label>
+            <label>حد الكون (عملات)<input type="number" min="100" max="10000" id="f-universe_cap"></label>
             <label class="chk"><input type="checkbox" id="f-exclude_avoid"> إخفاء العملات المرفوضة</label>
           </div>
+          <form class="row profile-save" id="profile-form">
+            <input id="profile-name" placeholder="اسم الملف (مثلاً: سريع، صارم)" maxlength="60">
+            <label class="chk"><input type="checkbox" id="profile-default"> افتراضي (يستخدمه الصيد التلقائي)</label>
+            <button class="btn">💾 حفظ كملف</button>
+            <button type="button" class="btn ghost" id="profile-delete">حذف الملف المحدد</button>
+          </form>
         </details>
       </div>
       <button id="hunt-btn" class="hunt-btn"><span class="ring"></span><span class="lbl">🎯 ابدأ الصيد</span></button>
@@ -105,16 +119,16 @@
   <section id="tab-whales" class="tab">
     <div class="two-col">
       <div class="card">
-        <h2>المحافظ المتتبَّعة</h2>
+        <h2>المحافظ المتتبَّعة <small class="muted" id="whale-via"></small></h2>
         <form id="whale-form" class="row">
           <input id="whale-addr" placeholder="عنوان المحفظة" dir="ltr">
-          <input id="whale-label" placeholder="اسم (اختياري)">
+          <input id="whale-label" placeholder="اسم (اختياري)" maxlength="40">
           <button class="btn">تتبّع</button>
         </form>
         <div class="row small"><button class="btn ghost" id="whale-poll">تحديث الآن</button></div>
         <div id="whale-tracked"></div>
         <h3>حيتان مكتشفة من صفقات كبيرة</h3>
-        <p class="muted">محافظ اشترت بمبالغ كبيرة في العملات المرشحة. للاكتشاف فقط، وليس للنسخ الأعمى.</p>
+        <p class="muted">محافظ اشترت بمبالغ كبيرة في العملات المرشحة (المصدر: صفقات GeckoTerminal). للاكتشاف فقط، وليس للنسخ الأعمى.</p>
         <div id="whale-discovered"></div>
       </div>
       <div class="card">
@@ -126,11 +140,12 @@
 
   <section id="tab-devs" class="tab">
     <div class="card">
-      <h2>المطورون الناجحون</h2>
+      <h2>المطورون الناجحون <small class="muted" id="devs-meta"></small></h2>
       <p class="muted">محافظ أطلقت عملات تجاوزت حد النجاح. يتعلّمها النظام تلقائيًا من كل عملية صيد،
-        وأي عملة جديدة من مطوّر ناجح تحصل على علامة proven-dev ونقاط إضافية.</p>
+        وأي عملة جديدة من مطوّر ناجح تحصل على علامة proven-dev ونقاط إضافية.
+        المصادر: سجل المطوّر من RugCheck والقيمة السوقية الحية من DexScreener.</p>
       <div class="table-wrap"><table id="devs-table"><thead><tr>
-        <th>المطوّر</th><th>أفضل عملة</th><th>أعلى قيمة</th><th>نجاحات</th><th>إطلاقات</th><th>ميتة</th><th>تحديث</th>
+        <th>المطوّر</th><th>أفضل عملة</th><th>أعلى قيمة</th><th>نجاحات</th><th>إطلاقات</th><th>نسبة النجاح</th><th>ميتة</th><th>نسبة الموت</th><th>عملات ناجحة</th><th>تحديث</th>
       </tr></thead><tbody></tbody></table></div>
     </div>
   </section>
@@ -150,8 +165,17 @@
   </section>
 
   <section id="tab-system" class="tab">
+    <div class="stats" id="sys-stats"></div>
+    <div class="two-col">
+      <div class="card"><h2>آخر عملية صيد</h2><div id="sys-last"></div></div>
+      <div class="card"><h2>المهام الدورية</h2><div id="sys-loops"></div></div>
+    </div>
     <div class="two-col">
       <div class="card"><h2>حالة المصادر</h2><div id="sys-sources"></div></div>
+      <div class="card"><h2>التكاملات</h2><div id="sys-integrations"></div></div>
+    </div>
+    <div class="two-col">
+      <div class="card"><h2>التنبيهات الأخيرة</h2><div id="sys-notes" class="feed"></div></div>
       <div class="card"><h2>قواعد الفحص الأمني</h2><div id="sys-rules"></div></div>
     </div>
     <div class="card"><h2>آخر عمليات الصيد</h2><div id="sys-hunts"></div></div>

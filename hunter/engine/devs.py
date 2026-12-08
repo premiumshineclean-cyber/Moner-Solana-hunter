@@ -27,7 +27,7 @@ async def profile(
     if not creator:
         return {}
     store = get_store()
-    known = store.dev(creator) or {}
+    known = await store.dev(creator) or {}
     others = [
         t
         for t in (rc or {}).get("creator_tokens") or []
@@ -102,8 +102,39 @@ async def profile(
         "recent_launches": launches[:10],
         "history_source": "rugcheck+dexscreener" if has_history else "unavailable",
     }
-    store.upsert_dev(creator, {**rec, "launches": rec["launches"] or 0, "rugs": dead})
+    winners = _merge_winners(
+        (known.get("data") or {}).get("winners"),
+        [x for x in launches if (x["mcap"] or 0) >= settings.successful_dev_mcap],
+    )
+    data = {
+        **(known.get("data") or {}),
+        **rec,
+        "winners": winners,
+        "sources": _sources(known, "rugcheck+dexscreener" if has_history else None),
+        "launches": rec["launches"] or 0,
+        "rugs": dead,
+    }
+    await store.upsert_dev(creator, data)
     return rec
+
+
+def _merge_winners(old: list[dict] | None, new: list[dict]) -> list[dict]:
+    """Union by mint, keeping the highest market cap seen, largest first."""
+    by_mint: dict[str, dict] = {}
+    for w in [*(old or []), *new]:
+        if not w.get("mint"):
+            continue
+        prev = by_mint.get(w["mint"])
+        if prev is None or (w.get("mcap") or 0) > (prev.get("mcap") or 0):
+            by_mint[w["mint"]] = {"mint": w["mint"], "symbol": w.get("symbol"), "mcap": w.get("mcap")}
+    return sorted(by_mint.values(), key=lambda w: -(w["mcap"] or 0))[:25]
+
+
+def _sources(known: dict, source: str | None) -> list[str]:
+    sources = list((known.get("data") or {}).get("sources") or [])
+    if source and source not in sources:
+        sources.append(source)
+    return sources
 
 
 async def learn_from_winner(mint: str, symbol: str | None, mcap: float) -> None:
@@ -116,10 +147,15 @@ async def learn_from_winner(mint: str, symbol: str | None, mcap: float) -> None:
     if not creator:
         return
     store = get_store()
-    known = store.dev(creator) or {}
-    store.upsert_dev(
+    known = await store.dev(creator) or {}
+    await store.upsert_dev(
         creator,
         {
+            **(known.get("data") or {}),
+            "winners": _merge_winners(
+                (known.get("data") or {}).get("winners"), [{"mint": mint, "symbol": symbol, "mcap": mcap}]
+            ),
+            "sources": _sources(known, "rugcheck:creator+dexscreener:mcap"),
             "best_mcap": mcap,
             "best_mint": mint,
             "best_symbol": symbol,

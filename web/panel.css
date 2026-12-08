@@ -1,0 +1,30 @@
+/* Monitoring panel, filter profiles and the notification bell. Uses the variables of styles.css. */
+.profile-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 10px 0 4px; }
+.profile-bar label { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.profile-bar select { min-width: 220px; }
+.profile-save { margin-top: 12px; flex-wrap: wrap; gap: 8px; align-items: center; }
+.profile-save input[type="text"], .profile-save input:not([type]) { flex: 1 1 200px; }
+
+.bell { position: relative; background: transparent; border: 1px solid rgba(255, 255, 255, .12); border-radius: 10px;
+  padding: 6px 10px; cursor: pointer; color: inherit; font-size: 16px; }
+.bell b { position: absolute; top: -6px; inset-inline-start: -6px; background: var(--bad, #ef4444); color: #fff;
+  font-size: 11px; border-radius: 999px; padding: 1px 6px; }
+
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.stat { background: var(--card, #111827); border: 1px solid rgba(255, 255, 255, .08); border-radius: 14px; padding: 14px 16px; }
+.stat b { display: block; font-size: 26px; font-family: "JetBrains Mono", monospace; }
+.stat span { opacity: .75; font-size: 13px; }
+.stat small { display: block; opacity: .55; font-size: 11px; margin-top: 4px; }
+.stat.warn b { color: var(--warn, #f59e0b); }
+.stat.bad b { color: var(--bad, #ef4444); }
+.stat.ok b { color: var(--ok, #22c55e); }
+
+.health { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-inline-end: 6px; background: #6b7280; }
+.health.ok { background: var(--ok, #22c55e); }
+.health.warn { background: var(--warn, #f59e0b); }
+.health.bad { background: var(--bad, #ef4444); }
+
+@media (max-width: 640px) {
+  .profile-bar select { min-width: 0; width: 100%; }
+  .stat b { font-size: 22px; }
+}

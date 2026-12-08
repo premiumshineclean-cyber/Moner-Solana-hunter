@@ -47,7 +47,12 @@ class Settings:
             or ("/data/hunter.db" if os.path.isdir("/data") else "./data/hunter.db")
         )
     )
+    # PostgreSQL (production, schema owned by Atlas). Empty -> SQLite at database_path.
+    database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", ""))
+    db_pool_max: int = field(default_factory=lambda: _int("DB_POOL_MAX", 10))
     access_key: str = field(default_factory=lambda: os.getenv("APP_ACCESS_KEY", ""))
+    log_format: str = field(default_factory=lambda: os.getenv("LOG_FORMAT", "json"))
+    write_rate_per_min: int = field(default_factory=lambda: _int("WRITE_RATE_PER_MIN", 30))
     log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO"))
     request_timeout: float = field(
         default_factory=lambda: _float("REQUEST_TIMEOUT_MS", 12000) / 1000

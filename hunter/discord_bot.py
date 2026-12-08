@@ -1,6 +1,7 @@
 """Discord bot: slash commands for the hunter + alert channel.
 
-Commands: /hunt /top /token /whale_add /whale_remove /whales /devs /news /status
+Commands: /hunt /top /token /profiles /whale_add /whale_remove /whales /devs /news /status
+It runs under its own application (its own token), so its commands never touch another bot's.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ class HunterBot(discord.Client):
     def __init__(self) -> None:
         super().__init__(intents=discord.Intents.default())
         self.tree = app_commands.CommandTree(self)
+        self.runner: asyncio.Task | None = None
 
     async def setup_hook(self) -> None:
         _register(self.tree)
@@ -55,15 +57,22 @@ def _register(tree: app_commands.CommandTree) -> None:
     @tree.command(
         name="hunt", description="ابدأ الصيد: فلترة آلاف عملات سولانا وترتيب الأفضل"
     )
-    async def hunt_cmd(inter: discord.Interaction):
+    @app_commands.describe(profile="ملف فلاتر محفوظ (اختياري)")
+    async def hunt_cmd(inter: discord.Interaction, profile: str = ""):
         await inter.response.defer(thinking=True)
-        state = await hunter.run_hunt(trigger=f"discord:{inter.user.id}")
+        try:
+            state = await hunter.run_hunt(
+                trigger=f"discord:{inter.user.id}", profile_id=profile or None
+            )
+        except LookupError:
+            await inter.followup.send("Unknown filter profile. Use /profiles to list them.")
+            return
         while not state.done:
             await asyncio.sleep(3)
         if state.error:
             await inter.followup.send(f"⛔ Hunt failed: {state.error}")
             return
-        results = get_store().hunt_results(state.id)[:5]
+        results = (await get_store().hunt_results(state.id))[:5]
         c = state.counts
         head = (
             f"✅ Scanned **{c.get('universe', 0)}** tokens → **{c.get('passed_filters', 0)}** passed filters → "
@@ -81,11 +90,11 @@ def _register(tree: app_commands.CommandTree) -> None:
     async def top_cmd(
         inter: discord.Interaction, count: app_commands.Range[int, 1, 10] = 5
     ):
-        last = get_store().latest_finished_hunt()
+        last = await get_store().latest_finished_hunt()
         if not last:
             await inter.response.send_message("No hunt yet. Run /hunt first.")
             return
-        results = get_store().hunt_results(last["id"])[:count]
+        results = (await get_store().hunt_results(last["id"]))[:count]
         await inter.response.send_message(
             embeds=[
                 _embed(notify.token_embed(r, f"#{i + 1}"))
@@ -105,22 +114,47 @@ def _register(tree: app_commands.CommandTree) -> None:
             return
         await inter.followup.send(embed=_embed(notify.token_embed(r, "🔎")))
 
+    @hunt_cmd.autocomplete("profile")
+    async def profile_choices(inter: discord.Interaction, current: str):
+        return [
+            app_commands.Choice(name=p["name"][:100], value=p["id"])
+            for p in await get_store().profiles()
+            if current.lower() in p["name"].lower()
+        ][:25]
+
+    @tree.command(name="profiles", description="ملفات الفلاتر المحفوظة")
+    async def profiles_cmd(inter: discord.Interaction):
+        items = await get_store().profiles()
+        if not items:
+            await inter.response.send_message("No saved filter profiles yet (create them in the web app).")
+            return
+        lines = [
+            f"{'⭐ ' if p['is_default'] else ''}**{p['name']}** `{p['id']}` · "
+            + ", ".join(f"{k}={v}" for k, v in list(p["params"].items())[:6])
+            for p in items
+        ]
+        await inter.response.send_message(
+            embed=discord.Embed(title="🎛️ Filter profiles", description="\n".join(lines)[:4000])
+        )
+
     @tree.command(name="whale_add", description="أضف محفظة حوت للتتبع")
+    @app_commands.default_permissions(manage_guild=True)
     async def whale_add(inter: discord.Interaction, address: str, label: str = ""):
         if not whales.valid_address(address):
             await inter.response.send_message("Invalid Solana address.", ephemeral=True)
             return
-        get_store().add_wallet(address, label, "whale", f"discord:{inter.user.id}")
+        await get_store().add_wallet(address, label[:40], "whale", f"discord:{inter.user.id}")
         await inter.response.send_message(f"🐋 Tracking `{address}` {label}")
 
     @tree.command(name="whale_remove", description="أوقف تتبع محفظة")
+    @app_commands.default_permissions(manage_guild=True)
     async def whale_remove(inter: discord.Interaction, address: str):
-        ok = get_store().remove_wallet(address)
+        ok = await get_store().remove_wallet(address)
         await inter.response.send_message("Removed." if ok else "Not tracked.")
 
     @tree.command(name="whales", description="آخر حركات الحيتان المتتبعة")
     async def whales_cmd(inter: discord.Interaction):
-        ev = get_store().wallet_events(limit=10)
+        ev = await get_store().wallet_events(limit=10)
         if not ev:
             await inter.response.send_message(
                 "No whale moves recorded yet. Add wallets with /whale_add."
@@ -140,7 +174,7 @@ def _register(tree: app_commands.CommandTree) -> None:
         name="devs", description="المطورون الناجحون (أطلقوا عملات وصلت لقيمة كبيرة)"
     )
     async def devs_cmd(inter: discord.Interaction):
-        devs = get_store().devs(limit=10)
+        devs = await get_store().devs(limit=10)
         if not devs:
             await inter.response.send_message(
                 "No proven developers learned yet; they are learned during hunts."
@@ -159,7 +193,7 @@ def _register(tree: app_commands.CommandTree) -> None:
         name="news", description="آخر الأخبار والمنشورات عن سولانا والميم كوينز"
     )
     async def news_cmd(inter: discord.Interaction, query: str = ""):
-        items = get_store().news(limit=10, query=query or None, hours=48)
+        items = await get_store().news(limit=10, query=query or None, hours=48)
         if not items:
             await inter.response.send_message("No news collected yet.")
             return
@@ -171,7 +205,7 @@ def _register(tree: app_commands.CommandTree) -> None:
     @tree.command(name="status", description="حالة البوت ومصادر البيانات")
     async def status_cmd(inter: discord.Interaction):
         st = hunter.current()
-        hunts = get_store().hunts(1)
+        hunts = await get_store().hunts(1)
         msg = f"Current: {st.stage if st else 'idle'} {int((st.progress if st else 0) * 100)}%\n"
         if hunts:
             h = hunts[0]
@@ -186,7 +220,7 @@ async def start_bot() -> HunterBot | None:
         log.info("Discord bot disabled (no DISCORD_BOT_TOKEN)")
         return None
     bot = HunterBot()
-    asyncio.create_task(_run(bot))
+    bot.runner = asyncio.create_task(_run(bot))  # keep a reference so the task is not collected
     return bot
 
 

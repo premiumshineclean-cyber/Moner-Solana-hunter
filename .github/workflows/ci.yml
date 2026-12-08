@@ -1,0 +1,63 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: pass
+          POSTGRES_DB: hunter_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:pass@localhost:5432/hunter_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check hunter tests
+      - run: pytest -q
+
+  atlas:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: pass
+          POSTGRES_DB: dev
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      ATLAS_DEV_URL: postgres://postgres:pass@localhost:5432/dev?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ariga/setup-atlas@v0
+      - name: Migration directory is intact (atlas.sum)
+        run: atlas migrate validate --env ci
+      - name: Lint the newest migration
+        run: atlas migrate lint --env ci --latest 1
+      - name: schema.sql and migrations/ agree (no migration left to generate)
+        run: |
+          atlas migrate diff ci_check --env ci
+          if [ -n "$(git status --porcelain migrations)" ]; then
+            echo "schema/schema.sql changed without a migration: run 'atlas migrate diff <name> --env local'"
+            git status --porcelain migrations
+            exit 1
+          fi
