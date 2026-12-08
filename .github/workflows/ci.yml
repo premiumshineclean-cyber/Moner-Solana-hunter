@@ -49,6 +49,9 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ariga/setup-atlas@v0
+        with:
+          # 'migrate lint' became Atlas Pro-only in v0.38; v0.37 keeps the free linter.
+          version: v0.37.0
       - name: Migration directory is intact (atlas.sum)
         run: atlas migrate validate --env ci
       - name: Lint the newest migration
