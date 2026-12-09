@@ -51,3 +51,14 @@ meme-coin-hunter skill: any FAIL means `AVOID`.
 - Do not weaken a safety rule or a test to make a hunt pass.
 - Do not add a dependency without pinning it in `requirements.txt`.
 - Do not commit `.env` or any key.
+
+
+## Moner Trade Bot (`trader/`, port 8081)
+- Separate FastAPI app (`trader.app:app`) sharing `hunter.net` and `hunter.obs`; same image, chosen by `APP_MODULE`.
+- Its own SQLite file (`TRADER_DB_PATH`) for the live track record; it never touches the hunter's Atlas schema.
+- Honesty rules: a win rate shown to the user is always out-of-sample (walk-forward, purge gap,
+  threshold chosen on validation, test measured once). Never report training accuracy, never show
+  a signal on stale data, OTC assets or around high-impact news. Do not loosen these to get more signals.
+- Model changes follow `ml_pipeline/PIPELINE.md` (the ml-pipeline plugin's gates).
+- Tests: `tests/test_trader.py` (offline; its `client` fixture patches `net` in every trader module
+  that imports it: add a new source module there).

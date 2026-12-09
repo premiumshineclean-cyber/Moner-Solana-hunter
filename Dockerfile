@@ -11,6 +11,8 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 COPY hunter ./hunter
 COPY web ./web
+COPY trader ./trader
+COPY trader_web ./trader_web
 COPY schema ./schema
 COPY migrations ./migrations
 COPY scripts ./scripts
@@ -19,6 +21,8 @@ COPY atlas.hcl ./
 # (no DATABASE_URL), set the service variable RAILWAY_RUN_UID=0 so the volume is writable.
 RUN useradd --system --uid 10001 app && mkdir -p /app/data && chown app /app/data
 USER app
-EXPOSE 8080
+# One image, two services: APP_MODULE=trader.app:app runs Moner Trade Bot (Pocket Option signals).
+ENV APP_MODULE=hunter.app:app
+EXPOSE 8080 8081
 # exec: uvicorn becomes PID 1 and receives SIGTERM, so shutdown drains in-flight work.
-CMD ["sh", "-c", "exec uvicorn hunter.app:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips='*' --timeout-graceful-shutdown 20"]
+CMD ["sh", "-c", "exec uvicorn ${APP_MODULE} --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips='*' --timeout-graceful-shutdown 20"]

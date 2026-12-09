@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MONER · Trade Bot</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo">M</span>
+    <div>
+      <h1>MONER · Trade Bot</h1>
+      <small>إشارات Pocket Option مبنية على إحصاء مُختبَر</small>
+    </div>
+  </div>
+  <div class="clock"><span id="clock">--:--:--</span><small id="utc">UTC --:--</small></div>
+</header>
+
+<section class="controls card">
+  <button id="refresh" class="refresh">🔄 تحديث الإشارة</button>
+  <label>السوق
+    <select id="category">
+      <option value="watchlist">⭐ الأهم</option>
+      <option value="forex">عملات</option>
+      <option value="crypto">كريبتو</option>
+      <option value="commodity">سلع</option>
+      <option value="index">مؤشرات</option>
+      <option value="stock">أسهم</option>
+      <option value="all">الكل</option>
+    </select>
+  </label>
+  <label>عائد Pocket Option %
+    <input id="payout" type="number" min="10" max="150" step="1" value="80">
+  </label>
+  <label class="check"><input id="auto" type="checkbox"> تحديث تلقائي عند كل شمعة</label>
+  <label class="check"><input id="sound" type="checkbox" checked> صوت للإشارة القوية</label>
+  <span id="breakeven" class="pill">التعادل: --</span>
+  <span id="status" class="muted"></span>
+</section>
+
+<nav class="tabs">
+  <button data-tab="signals" class="active">📈 الإشارات</button>
+  <button data-tab="stats">📊 سجل الأداء الحقيقي</button>
+  <button data-tab="news">📅 الأخبار</button>
+  <button data-tab="sessions">🌍 الجلسات</button>
+  <button data-tab="guide">📚 دليل Pocket Option</button>
+  <button data-tab="sources">🔌 المصادر</button>
+</nav>
+
+<main>
+  <section id="tab-signals" class="tab active">
+    <div id="sessbar" class="sessbar"></div>
+    <div id="hero" class="card hero"><p class="muted">اضغط «تحديث الإشارة» لتحليل الأسواق الآن.</p></div>
+    <div class="card">
+      <h2>كل الأسواق <small id="counts" class="muted"></small></h2>
+      <div class="tablewrap"><table id="table">
+        <thead><tr><th>الأصل</th><th>الحالة</th><th>الاتجاه</th><th>الاحتمال المختبر</th><th>المدة</th><th>العائد المتوقع</th><th>المؤشرات</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </div>
+    <div id="detail" class="card hidden"></div>
+  </section>
+
+  <section id="tab-stats" class="tab"><div id="stats" class="card"></div></section>
+  <section id="tab-news" class="tab"><div id="news" class="card"></div></section>
+  <section id="tab-sessions" class="tab"><div id="sessions" class="card"></div></section>
+  <section id="tab-guide" class="tab"><div id="guide" class="card"></div></section>
+  <section id="tab-sources" class="tab"><div id="sources" class="card"></div></section>
+</main>
+
+<div id="keybox" class="keybox hidden">
+  <div class="card">
+    <h2>🔐 مفتاح الدخول</h2>
+    <p>هذا البوت محمي بمفتاح. أدخل قيمة <code>TRADER_ACCESS_KEY</code>.</p>
+    <input id="keyinput" type="password" autocomplete="off">
+    <button id="keysave" class="refresh">دخول</button>
+  </div>
+</div>
+
+<footer class="foot">
+  تحليل آلي تعليمي، وليس نصيحة مالية. الخيارات الثنائية عالية المخاطر، وأغلب المتداولين يخسرون.
+  النسب المعروضة مقاسة على بيانات حديثة لم يتدرب عليها النموذج، ولا تضمن نتيجة الصفقة القادمة.
+</footer>
+<script src="/static/app.js"></script>
+</body>
+</html>

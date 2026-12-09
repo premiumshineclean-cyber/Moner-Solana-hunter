@@ -4,3 +4,5 @@ httpx==0.29.0
 discord.py==2.7.1
 psycopg[binary]==3.2.13
 psycopg-pool==3.2.8
+numpy==2.5.3
+tzdata==2026.6
