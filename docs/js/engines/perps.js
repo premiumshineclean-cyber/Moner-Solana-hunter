@@ -174,6 +174,9 @@ export async function scanPerps({ settings = {}, watch = [], onProgress = () => 
       results.push({ coin: m.coin, market: m, error: e.message });
     }
   }
+  // Every altcoin carries Bitcoin's trend, which most of them follow.
+  const btc = results.find((r) => r.coin === 'BTC' && !r.error && r.trend);
+  if (btc) for (const r of results) if (r !== btc && !r.error) r.btc = { high: btc.trend.high, highTf: btc.trend.highTf };
   // One request gives every coin's funding on Hyperliquid, Binance and Bybit.
   const pf = await predictedFundings().catch(() => null);
   if (pf) {

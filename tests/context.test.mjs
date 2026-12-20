@@ -68,3 +68,11 @@ test('a trade either joins the crowded side or takes the other one', async () =>
   assert.equal(crowdFit('long', { side: null }), null);
   assert.equal(crowdFit('long', null), null);
 });
+
+test('an altcoin trade against the daily BTC trend is flagged', async () => {
+  const { btcAgainst } = await import('../docs/js/engines/context.js');
+  assert.equal(btcAgainst('long', { high: -1, highTf: '1d' }), true);
+  assert.equal(btcAgainst('short', { high: -1, highTf: '1d' }), false);
+  assert.equal(btcAgainst('long', { high: 0, highTf: '1d' }), false);
+  assert.equal(btcAgainst('long', null), false);
+});

@@ -2,7 +2,7 @@
 import { html, raw, safeUrl } from './dom.js';
 import * as f from './format.js';
 import { strategyById, tfLabel } from '../ta/strategies.js';
-import { crowdFit } from '../engines/context.js';
+import { crowdFit, btcAgainst } from '../engines/context.js';
 
 export const ICON = {
   up: raw('<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2 11 10H1z" fill="currentColor"/></svg>'),
@@ -58,6 +58,7 @@ export function perpTicket(res, { link = true } = {}) {
       </div>` : html`<p class="muted">السعر تحرك بعيداً عن الإشارة، الخطة غير صالحة الآن.</p>`}
       <div class="evidence">${evidenceLine(e)}</div>
       ${crowdLine(s.side, res.crowd)}
+      ${btcAgainst(s.side, res.btc) ? html`<p class="crowd-note">البيتكوين ${res.btc.high === 1 ? 'صاعد' : 'هابط'} على فريم ${tfLabel(res.btc.highTf)}: الصفقة عكس اتجاه السوق الكبير، فخفّف الحجم.</p>` : ''}
     </div>`;
   return link ? html`<a class="ticket" href="#/perp/${encodeURIComponent(res.coin)}">${inner}</a>` : html`<div class="ticket">${inner}</div>`;
 }

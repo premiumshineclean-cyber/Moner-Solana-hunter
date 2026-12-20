@@ -26,7 +26,7 @@ import { advanceTrades } from '../docs/js/engines/paper.js';
 import { trackDelivered, collectOutcomes, settleOutcomes, digestDue, digestKey, digestMessage, positionAlerts, lossLimitAlert } from './watch.mjs';
 import { strategyById, tfLabel } from '../docs/js/ta/strategies.js';
 import * as f from '../docs/js/ui/format.js';
-import { crowdFit } from '../docs/js/engines/context.js';
+import { crowdFit, btcAgainst } from '../docs/js/engines/context.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const QUALITY_RANK = { weak: 0, medium: 1, strong: 2 };
@@ -74,6 +74,7 @@ export function perpMessage(r, url) {
     `رافعة آمنة حتى ${p.safeLeverage}× | التصفية على ${Math.round(p.leverage)}×: ${f.price(p.liq)}`,
     `الاختبار: ${f.count(e.all.n, f.TRADES)}، ${Math.round(e.all.winRate)}% ربح، ${f.r(e.all.expectancyR)} للصفقة بعد الرسوم`,
     crowdText(p.side, r.crowd),
+    btcAgainst(p.side, r.btc) ? `⚠️ البيتكوين ${r.btc.high === 1 ? 'صاعد' : 'هابط'} على فريم ${tfLabel(r.btc.highTf)}: الصفقة عكس اتجاه السوق الكبير.` : '',
     url ? `${url}#/perp/${encodeURIComponent(r.coin)}` : '',
     'ليست نصيحة مالية.',
   ].filter(Boolean).join('\n');

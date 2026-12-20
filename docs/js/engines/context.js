@@ -100,3 +100,10 @@ export function crowdFit(side, crowd) {
   if (!side || !crowd?.side) return null;
   return crowd.side === side ? 'with' : 'against';
 }
+
+// Altcoins mostly follow Bitcoin: a trade against BTC's highest-timeframe trend
+// swims against the whole market.
+export function btcAgainst(side, btc) {
+  if (!side || !btc || !btc.high) return false;
+  return btc.high === (side === 'long' ? -1 : 1);
+}
