@@ -124,13 +124,35 @@ function updateLive() {
   live.querySelector('span').textContent = busy ? 'يفحص…' : err ? 'تعذّر الفحص' : at ? f.ago(at) : 'لم يُفحص';
 }
 
+// The radar ticks often. Its screens redraw at most every 2 seconds, never under
+// the user's typing, and never while a finger is on the screen or the page is
+// scrolling: a redraw between touch and release replaces the element under the
+// finger and the tap is lost.
+let touchedAt = 0;
+let radarDrawnAt = 0;
+let radarLater = null;
+for (const type of ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'scroll']) {
+  window.addEventListener(type, () => { touchedAt = Date.now(); }, { capture: true, passive: true });
+}
+function drawRadar() {
+  const now = Date.now();
+  const wait = Math.max(touchedAt + 900, radarDrawnAt + 2000) - now;
+  if (wait > 0) {
+    if (!radarLater) radarLater = setTimeout(() => { radarLater = null; drawRadar(); }, wait);
+    return;
+  }
+  const el = document.activeElement;
+  const typing = el && main.contains(el) && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+  if (['radar', 'launch'].includes(current.name) && !typing) {
+    radarDrawnAt = now;
+    draw(false);
+  }
+}
+
 subscribe((patch) => {
   const keys = Object.keys(patch);
   if (keys.length === 1 && keys[0] === 'radarAt') {
-    // The radar ticks often: redraw only its own screens, and never under the user's typing.
-    const el = document.activeElement;
-    const typing = el && main.contains(el) && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
-    if (['radar', 'launch'].includes(current.name) && !typing) draw(false);
+    drawRadar();
     return;
   }
   updateLive();
