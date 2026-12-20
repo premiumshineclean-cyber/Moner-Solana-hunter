@@ -5,6 +5,10 @@ import { fetchJSON } from './http.js';
 import { forensicsFromChain, feePayer, walletDeltas, tokenAmount, isAddress, PUMP } from '../engines/radar.js';
 
 export const PUBLIC_RPC = 'https://api.mainnet-beta.solana.com';
+// Free public endpoints, tried in order. Solana's own refuses some networks
+// (403) and limits busy ones (429); PublicNode answers browsers without a key.
+export const PUBLIC_RPCS = [PUBLIC_RPC, 'https://solana-rpc.publicnode.com'];
+let preferred = 0; // the public endpoint that answered last
 const STABLE = new Set([
   'So11111111111111111111111111111111111111112',
   'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
@@ -12,23 +16,58 @@ const STABLE = new Set([
 ]);
 const TX_OPTS = { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' };
 
+const RPC_HELP = 'حط رابط RPC خاص (مثلاً من Helius) من المزيد ← الإعدادات ← مفاتيح اختيارية';
+
+// What went wrong, in words the user can act on.
+export function rpcFailure(e, custom = false) {
+  const st = e?.status;
+  if (custom) {
+    if (st === 401 || st === 403) return new Error(`رابط RPC الخاص رفض الطلب (${st}): تأكد من الرابط والمفتاح`);
+    if (st === 429) return new Error('رابط RPC الخاص مشغول (429): جرّب بعد دقيقة');
+    return new Error(`ما قدرنا نوصل لرابط RPC الخاص${e?.message ? ` (${e.message})` : ''}`);
+  }
+  if (st === 401 || st === 403) return new Error(`روابط Solana العامة رفضت الطلب من شبكتك (${st}). ${RPC_HELP}`);
+  if (st === 429) return new Error(`روابط Solana العامة مشغولة (429): جرّب بعد دقيقة، أو ${RPC_HELP}`);
+  return new Error(`ما قدرنا نوصل لروابط Solana العامة${e?.message ? ` (${e.message})` : ''}. ${RPC_HELP}`);
+}
+
+// One JSON-RPC caller. With the user's own link it uses only that link;
+// otherwise it moves to the next public endpoint when one refuses, is busy or
+// cannot be reached, and keeps using the one that answered.
 export function rpcClient(rpcUrl = '') {
   const custom = typeof rpcUrl === 'string' && /^https:\/\//i.test(rpcUrl.trim()) ? rpcUrl.trim() : '';
-  const url = custom || PUBLIC_RPC;
-  const limiter = custom ? 'solanaCustom' : 'solana';
   let id = 0;
-  return async (method, params) => {
+  const call = async (url, method, params, retries) => {
     id += 1;
-    const r = await fetchJSON(url, { source: 'solana-rpc', limiter, method: 'POST', body: { jsonrpc: '2.0', id, method, params }, timeoutMs: 20000 });
-    if (r?.error) throw new Error(`RPC ${method}: ${r.error.message || r.error.code}`);
+    const r = await fetchJSON(url, { source: 'solana-rpc', limiter: custom ? 'solanaCustom' : 'solana', method: 'POST', body: { jsonrpc: '2.0', id, method, params }, timeoutMs: 20000, retries });
+    if (r?.error) throw Object.assign(new Error(`RPC ${method}: ${r.error.message || r.error.code}`), { rpcError: true });
     return r?.result;
   };
+  return async (method, params) => {
+    if (custom) {
+      try { return await call(custom, method, params, 2); } catch (e) { throw e.rpcError ? e : rpcFailure(e, true); }
+    }
+    let last = null;
+    for (let k = 0; k < PUBLIC_RPCS.length; k++) {
+      const i = (preferred + k) % PUBLIC_RPCS.length;
+      try {
+        const out = await call(PUBLIC_RPCS[i], method, params, k === PUBLIC_RPCS.length - 1 ? 2 : 0);
+        preferred = i;
+        return out;
+      } catch (e) {
+        if (e.rpcError) throw e; // the node answered: the request itself failed
+        last = e;
+      }
+    }
+    throw rpcFailure(last, false);
+  };
 }
+export const resetRpcPreference = () => { preferred = 0; };
 
 // The first blocks of a young token. Works while the token has fewer than about
 // `pages` × 1000 transactions; an older or busier one answers { tooMany }.
-// `supply` is the token's total supply in whole tokens. A pump.fun launch always
-// has 1e9; for any other token it is read from the chain.
+// The supply is read from the chain (a Mayhem coin starts with 2e9); `supply`
+// is used only when the chain does not answer.
 export async function launchForensics(mint, { dev = '', curve = '', migrated = false, devBuyTokens = NaN, supply = NaN, rpcUrl = '', maxTx = 20, pages = 3, now = Date.now } = {}) {
   if (!isAddress(mint)) throw new Error('عنوان العملة غير صالح');
   const rpc = rpcClient(rpcUrl);
@@ -72,11 +111,9 @@ export async function launchForensics(mint, { dev = '', curve = '', migrated = f
       });
     }
   } catch { /* concentration unknown */ }
-  let total = supply;
-  if (!(total > 0)) {
-    try { total = tokenAmount((await rpc('getTokenSupply', [mint]))?.value); } catch { /* the pump.fun supply below */ }
-    if (!(total > 0)) total = PUMP.supply;
-  }
+  let total = NaN;
+  try { total = tokenAmount((await rpc('getTokenSupply', [mint]))?.value); } catch { /* the fallback below */ }
+  if (!(total > 0)) total = supply > 0 ? supply : PUMP.supply;
   return { ...forensicsFromChain({ sigs: ok, txs, mint, dev: devAddr, curve, largest, owners, devBalance, devBuyTokens, migrated, supply: total }), checkedAt: now() };
 }
 

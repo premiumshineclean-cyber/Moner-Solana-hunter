@@ -197,7 +197,32 @@
 
   // --- launch radar: PumpPortal stream, IPFS metadata, launch pairs, Solana RPC ---
   const lm = (p) => `${`${p}${'1'.repeat(40)}`.slice(0, 40)}pump`;
-  const la = (p) => `${p}${'1'.repeat(44)}`.slice(0, 44);
+  // Addresses that behave like real ones (see isOnCurve in radar.js): wallets
+  // are ed25519 keys on the curve, a bonding curve ('Crv…') is a program-derived
+  // address off it. The last characters are bumped until that holds.
+  const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  const FP = 2n ** 255n - 19n;
+  const ED_D = 37095705934669439343138083508754565189542113879843219016388785533085940283555n;
+  const powMod = (b, e, m) => { let r = 1n; let x = b % m; for (let k = e; k > 0n; k >>= 1n) { if (k & 1n) r = (r * x) % m; x = (x * x) % m; } return r; };
+  function onCurve(s) {
+    let n = 0n;
+    for (const ch of s) n = n * 58n + BigInt(B58.indexOf(ch));
+    if (n < 2n ** 248n || n >= 2n ** 256n) return null;
+    let y = 0n;
+    for (let i = 0; i < 32; i++) { y = (y << 8n) | (n & 255n); n >>= 8n; }
+    y = (y & ((1n << 255n) - 1n)) % FP;
+    const y2 = (y * y) % FP;
+    const w = (((y2 - 1n + FP) % FP) * ((ED_D * y2 + 1n) % FP)) % FP;
+    return w === 0n || powMod(w, (FP - 1n) / 2n, FP) === 1n;
+  }
+  const enc = (k) => { let s = ''; let v = k; do { s = B58[v % 58] + s; v = Math.floor(v / 58); } while (v > 0); return s; };
+  const la = (p, off = /^Crv/.test(p)) => {
+    for (let k = 0; ; k++) {
+      const tail = enc(k);
+      const s = `${p}${'1'.repeat(43)}`.slice(0, 43 - tail.length) + tail;
+      if (onCurve(s) === !off) return s;
+    }
+  };
   const LAUNCHES = [
     { key: 'good', mint: lm('GdCat'), dev: la('DevGd'), curve: la('CrvGd'), name: 'Good Cat', symbol: 'GCAT', devBuy: 30e6, bundle: [15e6, 10e6], sniper: 20e6, meta: { description: 'A cat with a plan', twitter: 'https://x.com/goodcat', telegram: 'https://t.me/goodcat', website: 'https://goodcat.example' } },
     { key: 'ser1', mint: lm('Ser1A'), dev: la('DevSr'), curve: la('CrvSa'), name: 'Pepe Moon', symbol: 'PMOON', devBuy: 10e6, bundle: [80e6, 60e6], sniper: 50e6, meta: {} },

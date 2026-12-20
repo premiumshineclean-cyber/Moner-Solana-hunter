@@ -32,10 +32,69 @@ export const RULES = {
   bundles: { n: 4, url: 'https://youtu.be/QkSlTHBNz1o' },
   fewGraduate: { n: 2, url: 'https://youtu.be/3YRJ4Jblzvg' },
   followDevs: { n: 1, url: 'https://youtu.be/URsU1PX0eYE' },
+  copycat: { n: 2, url: 'https://youtu.be/B7C7yLI6MyE' },
 };
+
+// Tickers of coins that already exist. A new launch that takes one of them is
+// not that coin: it is a copy that catches people who search by ticker.
+export const FAMOUS_TICKERS = new Set([
+  'sol', 'wsol', 'btc', 'wbtc', 'eth', 'weth', 'usdc', 'usdt', 'bnb', 'xrp', 'ada', 'doge', 'shib', 'pepe',
+  'bonk', 'wif', 'jup', 'ray', 'pyth', 'jto', 'popcat', 'pnut', 'fartcoin', 'trump', 'melania', 'pump', 'hype',
+]);
 
 const MINT = /^[1-9A-HJ-NP-Za-km-z]{32,48}$/;
 export const isAddress = (s) => typeof s === 'string' && MINT.test(s.trim());
+
+// --- addresses ---------------------------------------------------------------
+
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+export function base58Bytes(s) {
+  if (typeof s !== 'string' || !s) return null;
+  let n = 0n;
+  for (const ch of s) {
+    const v = B58.indexOf(ch);
+    if (v < 0) return null;
+    n = n * 58n + BigInt(v);
+  }
+  const out = [];
+  while (n > 0n) { out.push(Number(n & 255n)); n >>= 8n; }
+  for (const ch of s) { if (ch !== '1') break; out.push(0); }
+  return Uint8Array.from(out.reverse());
+}
+
+// Whether a 32-byte address is a point on the ed25519 curve, the way Solana
+// decides it. Wallets are keypairs, so they are on the curve; program-derived
+// addresses (a pump.fun bonding curve, Mayhem's agent vault, an AMM pool) are
+// off it, so they are never counted as buyers or holders. null = not an address.
+const FP = 2n ** 255n - 19n;
+const ED_D = 37095705934669439343138083508754565189542113879843219016388785533085940283555n;
+const powMod = (b, e, m) => {
+  let r = 1n;
+  let x = b % m;
+  for (let k = e; k > 0n; k >>= 1n) {
+    if (k & 1n) r = (r * x) % m;
+    x = (x * x) % m;
+  }
+  return r;
+};
+const curveMemo = new Map();
+export function isOnCurve(address) {
+  if (curveMemo.has(address)) return curveMemo.get(address);
+  const bytes = base58Bytes(address);
+  let out = null;
+  if (bytes && bytes.length === 32) {
+    let y = 0n;
+    for (let i = 31; i >= 0; i--) y = (y << 8n) | BigInt(bytes[i]);
+    y = (y & ((1n << 255n) - 1n)) % FP;
+    const y2 = (y * y) % FP;
+    const w = (((y2 - 1n + FP) % FP) * ((ED_D * y2 + 1n) % FP)) % FP;
+    out = w === 0n || powMod(w, (FP - 1n) / 2n, FP) === 1n;
+  }
+  if (curveMemo.size > 5000) curveMemo.clear();
+  curveMemo.set(address, out);
+  return out;
+}
+const programAccount = (owner) => isOnCurve(owner) === false;
 const num = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
 const str = (v, max = 80) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const clamp01 = (x) => Math.min(1, Math.max(0, x));
@@ -348,28 +407,38 @@ export function forensicsFromChain({ sigs = [], txs = {}, mint, dev = '', curve 
     if (!tx) { missing += 1; continue; }
     read += 1;
     for (const [owner, d] of tokenDeltas(tx, mint)) {
-      if (!(d > 0) || owner === curve) continue;
+      // The curve receives the minted supply in the creation transaction, and a
+      // Mayhem coin's agent receives a second billion: neither is a buyer.
+      if (!(d > 0) || owner === curve || programAccount(owner)) continue;
       if (owner === devAddr) { devBought += d; continue; }
       const map = s.slot === creationSlot ? bundlers : snipers;
       map.set(owner, (map.get(owner) || 0) + d);
     }
   }
-  const full = supply > 0 ? supply : PUMP.supply;
+  // A pump.fun coin launched in Mayhem Mode starts with 2e9 tokens, half of them
+  // held by an agent for 24 hours: shares are measured against the public 1e9.
+  const mayhem = /pump$/.test(mint || '') && supply > PUMP.supply * 1.5;
+  const full = mayhem ? PUMP.supply : supply > 0 ? supply : PUMP.supply;
   const pct = (tokens) => (tokens / full) * 100;
   const total = (map) => [...map.values()].reduce((a, b) => a + b, 0);
   const bought = devBought > 0 ? devBought : Number.isFinite(devBuyTokens) ? devBuyTokens : 0;
-  // Holder concentration without the curve's (or, after graduation, the pool's) account.
+  // Holder concentration without program accounts: the curve, the pool after
+  // graduation, Mayhem's agent. When the largest account's owner is unknown and
+  // it holds over 15%, it is taken to be the pool, as before.
   let rest = (largest || []).filter((a) => a && Number.isFinite(a.amount) && a.amount > 0);
   let excludedPool = false;
   const before = rest.length;
-  rest = rest.filter((a) => !curve || owners[a.address] !== curve);
+  rest = rest.filter((a) => {
+    const o = owners[a.address];
+    return !(o && (o === curve || programAccount(o)));
+  });
   if (rest.length < before) excludedPool = true;
-  else if (rest.length && pct(rest[0].amount) > 15 && (migrated || !curve) && owners[rest[0].address] !== devAddr) {
+  else if (rest.length && !owners[rest[0].address] && pct(rest[0].amount) > 15 && (migrated || !curve)) {
     rest = rest.slice(1);
     excludedPool = true;
   }
   const top10 = rest.slice(0, 10).reduce((s, a) => s + a.amount, 0);
-  return {
+  const out = {
     creationSlot,
     bundleTx: bundle.length,
     sniperTx: snipe.length,
@@ -383,10 +452,20 @@ export function forensicsFromChain({ sigs = [], txs = {}, mint, dev = '', curve 
     devSold: Number.isFinite(devBalance) && bought > 0 ? devBalance < bought * 0.5 : null,
     top10Pct: rest.length ? pct(top10) : NaN,
     excludedPool,
+    supply,
+    mayhem,
     read,
     missing,
     partial: missing > 0,
   };
+  // Buyers can never hold more than the supply. A reading that says otherwise
+  // misread the chain, and is not used at all.
+  const shares = [out.bundlePct, out.sniperPct, out.devBoughtPct, out.devNowPct, out.top10Pct].filter(Number.isFinite);
+  const boughtAll = out.bundlePct + out.sniperPct + (Number.isFinite(out.devBoughtPct) ? out.devBoughtPct : 0);
+  if (shares.some((x) => x > 100.5) || boughtAll > 100.5) {
+    return { error: 'قراءة السلسلة طلعت غير منطقية (نسبة فوق 100%)، فما اعتمدناها', implausible: true, read, missing };
+  }
+  return out;
 }
 
 // --- score ------------------------------------------------------------------------
@@ -422,6 +501,7 @@ export function scoreLaunch(l, { now, minScore = 70 } = {}) {
 
   if (l.creatorCount >= 3) { s -= 25; add('danger', `نفس المطوّر أطلق ${l.creatorCount} عملات خلال 24 ساعة: مُطلِق متسلسل`); } else if (l.creatorCount === 2) { s -= 10; add('warn', 'نفس المطوّر أطلق عملة ثانية اليوم'); }
   if (l.cloneCount >= 1) { s -= 12; add('warn', `نفس الاسم أو الرمز انطلق ${l.cloneCount === 1 ? 'مرة قبلها' : `${l.cloneCount} مرات قبلها`} اليوم: احتمال نسخة`); }
+  if (FAMOUS_TICKERS.has(normKey(l.symbol))) { s -= 15; add('warn', `الرمز «${l.symbol}» هو رمز عملة معروفة: هاي مش الأصلية، والأصلية عنوانها غير. تأكد من العنوان قبل أي شراء`, RULES.copycat); }
   if (l.trackedDev) { s += 10; add('good', 'مطوّر من قائمتك', RULES.followDevs); }
   if (l.keyword) { s += 8; add('good', `يطابق كلمتك «${l.keyword}»`); }
   if (l.smartBuys?.length) { s += 12; add('good', `${l.smartBuys.length === 1 ? 'محفظة' : `${l.smartBuys.length} محافظ`} من قائمتك اشترت`); }
@@ -443,6 +523,7 @@ export function scoreLaunch(l, { now, minScore = 70 } = {}) {
   if (fz && !fz.error && !fz.tooMany && !fz.running) {
     const atLeast = fz.partial ? 'على الأقل ' : '';
     if (fz.devSold) { s -= 40; add('danger', 'المطوّر باع حصته: اطلع 100%', RULES.devSellOrder); }
+    if (fz.mayhem) { s -= 5; add('warn', 'عملة Mayhem: المعروض مليارين ونصّه بإيد وكيل آلي بيشتري ويبيع أول 24 ساعة، فالتذبذب أعلى. النسب هون من المليار العام'); }
     if (fz.bundlePct >= 10) { s -= 25; add('danger', `محافظ مجمّعة اشترت ${atLeast}${fz.bundlePct.toFixed(1)}% بنفس بلوك الإنشاء (${fz.bundlers} محفظة)`, RULES.bundles); } else if (fz.bundlePct >= 5) { s -= 10; add('warn', `شراء مجمّع ${atLeast}${fz.bundlePct.toFixed(1)}% بنفس بلوك الإنشاء`, RULES.bundles); }
     if (fz.sniperPct > 15) { s -= 15; add('warn', `القنّاصون اشتروا ${atLeast}${fz.sniperPct.toFixed(1)}% بأول ${SNIPE_SLOTS} بلوكات وراح يبيعوا على المشترين`, RULES.snipers); }
     if (fz.top10Pct >= 30) { s -= 20; add('danger', `أعلى 10 حاملين معهم ${fz.top10Pct.toFixed(1)}% (الحد 30%)`); }

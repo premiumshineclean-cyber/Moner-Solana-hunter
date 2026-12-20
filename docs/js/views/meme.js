@@ -225,7 +225,7 @@ export const actions = {
       } else {
         d.onchain = { bundled_pct: Math.round(r.bundlePct * 10) / 10, snipers_pct: Math.round(r.sniperPct * 10) / 10 };
         rescreen();
-        toast(`من السلسلة: بنادل ${d.onchain.bundled_pct}% وقنّاصين ${d.onchain.snipers_pct}%`, 'ok');
+        toast(`من السلسلة: بنادل ${d.onchain.bundled_pct}% وقنّاصين ${d.onchain.snipers_pct}%${r.mayhem ? ' (عملة Mayhem: من المليار العام)' : ''}`, 'ok');
       }
     } catch (e) {
       toast(e.message || 'تعذّر فحص السلسلة', 'err');

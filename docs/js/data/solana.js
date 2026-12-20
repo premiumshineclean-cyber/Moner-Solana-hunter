@@ -2,6 +2,7 @@
 // (trending pools, OHLCV), RugCheck (token report), Jupiter (token stats),
 // trench.bot (bundles, optional). All public and read-only.
 import { fetchJSON, cached } from './http.js';
+import { rpcClient } from './chain.js';
 
 const DS = 'https://api.dexscreener.com';
 const GT = 'https://api.geckoterminal.com/api/v2';
@@ -102,17 +103,17 @@ export const fearGreed = () => cached('fng', 30 * 60_000, async () => {
   return d ? { value: Number(d.value), label: d.value_classification, time: Number(d.timestamp) * 1000 } : null;
 });
 
-// Wallet holdings through a Solana RPC (public endpoint by default).
-export async function walletTokens(owner, rpcUrl = 'https://api.mainnet-beta.solana.com') {
-  const rpc = (method, params) => fetchJSON(rpcUrl, { source: 'solana-rpc', limiter: 'solana', method: 'POST', body: { jsonrpc: '2.0', id: 1, method, params } });
+// Wallet holdings through a Solana RPC (the user's link, else the public ones).
+export async function walletTokens(owner, rpcUrl = '') {
+  const rpc = rpcClient(rpcUrl);
   const [bal, spl, t22] = await Promise.all([
     rpc('getBalance', [owner]),
     rpc('getTokenAccountsByOwner', [owner, { programId: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' }, { encoding: 'jsonParsed' }]),
     rpc('getTokenAccountsByOwner', [owner, { programId: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb' }, { encoding: 'jsonParsed' }]),
   ]);
-  const tokens = [...(spl?.result?.value || []), ...(t22?.result?.value || [])]
+  const tokens = [...(spl?.value || []), ...(t22?.value || [])]
     .map((a) => a.account?.data?.parsed?.info)
     .filter((i) => i && Number(i.tokenAmount?.uiAmount) > 0)
     .map((i) => ({ mint: i.mint, amount: Number(i.tokenAmount.uiAmount) }));
-  return { sol: (bal?.result?.value ?? 0) / 1e9, tokens };
+  return { sol: (bal?.value ?? 0) / 1e9, tokens };
 }

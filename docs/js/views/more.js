@@ -66,7 +66,7 @@ export function renderSettings() {
     <h2>مفاتيح اختيارية</h2>
     <p class="fine">التطبيق يعمل بدونها. تُحفظ على هذا الهاتف فقط ولا تُرسل إلا للخدمة نفسها.</p>
     <div class="field"><label for="s-jup">مفتاح Jupiter API</label><input id="s-jup" class="ltr" type="password" autocomplete="off" value="${s.jupiterKey}" data-change="setting-text" data-key="jupiterKey"></div>
-    <div class="field"><label for="s-rpc">رابط Solana RPC خاص</label><input id="s-rpc" class="ltr" type="url" autocomplete="off" value="${s.rpcUrl}" placeholder="https://…" data-change="setting-text" data-key="rpcUrl"><span class="hint">مثل رابط Helius. الرابط العام مجاني لكنه بطيء ومحدود.</span></div>
+    <div class="field"><label for="s-rpc">رابط Solana RPC خاص</label><input id="s-rpc" class="ltr" type="url" autocomplete="off" value="${s.rpcUrl}" placeholder="https://…" data-change="setting-text" data-key="rpcUrl"><span class="hint">اختياري. بدونه بنجرّب رابط Solana العام وبعده PublicNode المجاني. رابط خاص (مثل Helius) أسرع وأثبت.</span></div>
 
     <h2>بياناتك</h2>
     <div class="btn-row">
@@ -84,7 +84,7 @@ const SOURCES = [
   ['jupiter', 'Jupiter', 'جودة التداول وعدد الحاملين. اختياري.'],
   ['trench', 'trench.bot', 'المحافظ المجمّعة وتاريخ المطوّر. اختياري وغير رسمي.'],
   ['alternative.me', 'مؤشر الخوف والطمع', 'مزاج السوق العام. اختياري.'],
-  ['solana-rpc', 'Solana RPC', 'رصيد محفظتك. اختياري.'],
+  ['solana-rpc', 'Solana RPC', 'رصيد محفظتك وفحص السلسلة للإطلاقات (Solana العام ثم PublicNode، أو رابطك).'],
 ];
 
 export function renderSources() {
