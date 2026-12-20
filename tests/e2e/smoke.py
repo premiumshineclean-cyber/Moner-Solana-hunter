@@ -1,0 +1,195 @@
+"""Phone-sized smoke test of the whole app against the offline API stand-in.
+
+Run: python3 tests/e2e/smoke.py [--shots DIR]
+Serves docs/ locally, injects tests/mock-api.js in place of the network,
+walks every screen at 390x844 and fails on any console error or page error.
+"""
+
+import argparse
+import base64
+import functools
+import http.server
+import json
+import pathlib
+import sys
+import threading
+
+from playwright.sync_api import sync_playwright
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+CHROME = "/usr/bin/google-chrome"
+
+
+def serve():
+    handler = functools.partial(
+        http.server.SimpleHTTPRequestHandler, directory=str(ROOT / "docs")
+    )
+    handler.log_message = lambda *a, **k: None
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--shots", default=None)
+    args = ap.parse_args()
+    shots = pathlib.Path(args.shots) if args.shots else None
+    if shots:
+        shots.mkdir(parents=True, exist_ok=True)
+    httpd = serve()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}/"
+    mock = (ROOT / "tests" / "mock-api.js").read_text()
+    init = mock + "\nwindow.fetch = createMockFetch();\n"
+    errors = []
+    checks = []
+
+    def check(name, cond):
+        checks.append((name, bool(cond)))
+        if not cond:
+            errors.append(f"check failed: {name}")
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
+        ctx = browser.new_context(
+            viewport={"width": 390, "height": 844},
+            device_scale_factor=2,
+            is_mobile=True,
+            has_touch=True,
+            locale="ar",
+        )
+        ctx.add_init_script(init)
+        # Market data is mocked in the page; other hosts (token logos) get a blank image offline.
+        blank = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=')
+        ctx.route(lambda url: not url.startswith(base), lambda route: route.fulfill(status=200, content_type='image/png', body=blank) if route.request.resource_type == 'image' else route.abort())
+        page = ctx.new_page()
+        page.on(
+            "console",
+            lambda m: (
+                errors.append(f"console.{m.type}: {m.text}")
+                if m.type == "error"
+                else None
+            ),
+        )
+        page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+        page.on(
+            "requestfailed",
+            lambda r: (
+                errors.append(f"requestfailed: {r.url}")
+                if r.url.startswith(base)
+                else None
+            ),
+        )
+
+        def shot(name):
+            if shots:
+                page.screenshot(path=str(shots / f"{name}.png"), full_page=False)
+
+        page.goto(base + "#/")
+        page.wait_for_selector("text=ابدأ أول فحص", timeout=15000)
+        shot("01-first-run")
+        page.click("text=ابدأ أول فحص")
+        page.wait_for_selector(".brief", timeout=60000)
+        page.wait_for_function(
+            "() => window.__moner && window.__moner.state.perps && window.__moner.state.memes",
+            timeout=90000,
+        )
+        page.wait_for_timeout(300)
+        check("briefing mentions bitcoin", "بيتكوين" in page.inner_text(".brief"))
+        check("live chip ok", page.get_attribute("#live", "data-state") == "ok")
+        shot("02-home")
+
+        page.goto(base + "#/perps")
+        page.wait_for_selector("h1:has-text('صفقات الرافعة')")
+        tickets = page.locator("a.ticket").count()
+        rows = page.locator(".rows a.row").count()
+        check("perps screen lists markets", tickets + rows >= 3)
+        shot("03-perps")
+        page.click("text=بيع")
+        page.click("text=الكل")
+
+        coin = "BTC"
+        page.goto(base + f"#/perp/{coin}")
+        page.wait_for_selector("#perp-chart canvas", timeout=30000)
+        check("perp chart drawn", page.locator("#perp-chart canvas").count() > 0)
+        check("backtest table", page.locator(".tbl tbody tr").count() >= 4)
+        if page.locator("#lev").count():
+            page.fill("#lev", "5")
+            page.dispatch_event("#lev", "input")
+            check("leverage readout updates", "5×" in page.inner_text("#lev-val"))
+            page.click("text=انسخ الخطة")
+            page.click("text=راقب الصفقة")
+        shot("04-perp-detail")
+        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        shot("05-perp-backtest")
+
+        page.goto(base + "#/memes")
+        page.wait_for_selector("h1:has-text('صيد عملات الميم')")
+        check("meme rows", page.locator(".rows a.row").count() >= 3)
+        check(
+            "an avoided coin is labelled", page.locator(".verdict.avoid").count() >= 1
+        )
+        shot("06-memes")
+
+        mints = page.evaluate("() => window.MOCK_MINTS")
+        page.goto(base + f"#/meme/{mints['pass']}")
+        page.wait_for_selector("#meme-chart canvas", timeout=30000)
+        check("meme plan stage is zone", "داخل منطقة الدخول" in page.inner_text("main"))
+        shot("07-meme-detail")
+        page.fill("#m-snipers_pct", "20")
+        page.click("text=أعد الفحص بهذه القيم")
+        page.wait_for_timeout(200)
+        check("manual entry adds a warning", "القنّاصون" in page.inner_text("main"))
+        page.click("text=راقب العملة")
+
+        page.goto(base + "#/memes")
+        page.fill("#ca", "not a mint")
+        page.click("button:has-text('افحص')")
+        check("bad address stays on list", page.url.endswith("#/memes"))
+
+        page.goto(base + "#/alerts")
+        page.wait_for_selector("h1:has-text('التنبيهات')")
+        check("watched plans listed", page.locator(".rows li").count() >= 2)
+        page.click("text=افحص الآن")
+        page.wait_for_timeout(300)
+        shot("08-alerts")
+
+        page.goto(base + "#/wallet")
+        page.fill("#evm", "0x1111111111111111111111111111111111111111")
+        page.dispatch_event("#evm", "change")
+        page.wait_for_selector("text=قيمة الحساب", timeout=10000)
+        page.fill("#sol", "Creator1111111111111111111111111111111111")
+        page.dispatch_event("#sol", "change")
+        page.wait_for_selector("text=SOL", timeout=10000)
+        shot("09-wallet")
+
+        for route, title in [
+            ("#/journal", "دفتر الصفقات"),
+            ("#/calc", "حاسبة"),
+            ("#/settings", "الإعدادات"),
+            ("#/sources", "مصادر البيانات"),
+            ("#/guide", "كيف يعمل"),
+            ("#/more", "المزيد"),
+        ]:
+            page.goto(base + route)
+            page.wait_for_selector(f"h1:has-text('{title}')")
+        page.goto(base + "#/calc")
+        page.fill("#c-stop", "99500")
+        page.dispatch_event("#c-stop", "input")
+        check("calculator reacts", "0.50%" in page.inner_text("#calc-out"))
+        shot("10-calc")
+
+        layout = page.evaluate(
+            "() => document.documentElement.scrollWidth <= window.innerWidth + 1"
+        )
+        check("no horizontal overflow", layout)
+        browser.close()
+    httpd.shutdown()
+    print(
+        json.dumps({"checks": checks, "errors": errors}, ensure_ascii=False, indent=1)
+    )
+    sys.exit(1 if errors else 0)
+
+
+if __name__ == "__main__":
+    main()

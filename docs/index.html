@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self' https:; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0e1726">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="مكتب تداول شخصي: إشارات رافعة لأسواق Phantom Perps وصيد عملات الميم على سولانا مع فحص أمني وخطة دخول وخروج.">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="مونر">
+<title>مونر هنتر</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preload" href="fonts/plex-ar-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/app.css">
+<script src="vendor/lightweight-charts.standalone.production.js" defer></script>
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<div id="update-bar" class="update-bar" hidden><span>نسخة جديدة من التطبيق جاهزة</span><button type="button">حدّث الآن</button></div>
+<header class="topbar">
+  <a class="brand" href="#/" aria-label="مونر هنتر، الرئيسية"><img src="icons/icon-192.png" alt="" width="30" height="30"><b>مونر</b><span>هنتر</span></a>
+  <span id="live" class="live" data-state="idle" role="status" aria-live="polite"><i aria-hidden="true"></i><span>لم يُفحص</span></span>
+  <button id="refresh-btn" class="icon-btn" type="button" aria-label="حدّث كل البيانات">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>
+  </button>
+</header>
+<main id="view" tabindex="-1"><p class="progress">جاري التحميل…</p></main>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<nav class="tabbar" aria-label="الأقسام">
+  <a href="#/" data-tab="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/></svg>الرئيسية</a>
+  <a href="#/perps" data-tab="perps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v18M16 5v14"/><rect x="5.5" y="7" width="5" height="8" rx="1"/><rect x="13.5" y="9" width="5" height="6" rx="1" fill="currentColor"/></svg>الرافعة</a>
+  <a href="#/memes" data-tab="memes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><path d="M12 12l5.5-5.5"/></svg>الميم</a>
+  <a href="#/alerts" data-tab="alerts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>التنبيهات</a>
+  <a href="#/more" data-tab="more"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>المزيد</a>
+</nav>
+<noscript><p class="empty">هذا التطبيق يحتاج تفعيل JavaScript.</p></noscript>
+</body>
+</html>

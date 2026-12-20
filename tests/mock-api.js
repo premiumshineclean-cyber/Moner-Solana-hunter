@@ -1,0 +1,211 @@
+// Offline stand-in for every API the app calls. Works in Node (tests, monitor
+// dry run) and in the browser (the Playwright smoke test injects it). Prices
+// are synthetic; shapes follow the live responses sampled during the build.
+(function install(root) {
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function next() {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function gauss(rand) {
+    const u = Math.max(rand(), 1e-12);
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rand());
+  }
+  const TF = { '5m': 3e5, '15m': 9e5, '1h': 36e5, '4h': 144e5, '1d': 864e5 };
+
+  function series({ seed, price, ms, start, end, vol = 0.006 }) {
+    const rand = mulberry32(seed);
+    const first = Math.floor(start / ms) * ms;
+    const out = [];
+    let p = price;
+    let drift = 0;
+    let k = 0;
+    for (let t = first; t <= end; t += ms, k++) {
+      if (k % 150 === 0) drift = [0.0012, -0.0012, 0, 0.0006, -0.0006][Math.floor(rand() * 5)];
+      const o = p;
+      const c = o * Math.exp(drift + gauss(rand) * vol);
+      const h = Math.max(o, c) * (1 + Math.abs(gauss(rand)) * vol * 0.35);
+      const l = Math.min(o, c) * (1 - Math.abs(gauss(rand)) * vol * 0.35);
+      out.push({ t, o, h, l, c, v: 1000 * Math.exp(gauss(rand) * 0.6) * (1 + (Math.abs(c - o) / o) * 200) });
+      p = c;
+    }
+    return out;
+  }
+
+  const COINS = [
+    { name: 'BTC', szDecimals: 5, maxLeverage: 40, price: 95000, seed: 11, vlm: 2.1e9 },
+    { name: 'ETH', szDecimals: 4, maxLeverage: 25, price: 3400, seed: 3, vlm: 1.2e9 },
+    { name: 'SOL', szDecimals: 2, maxLeverage: 20, price: 180, seed: 99, vlm: 4.5e8 },
+    { name: 'HYPE', szDecimals: 2, maxLeverage: 10, price: 30, seed: 7, vlm: 3.1e8 },
+    { name: 'DOGE', szDecimals: 0, maxLeverage: 20, price: 0.32, seed: 21, vlm: 1.4e8 },
+    { name: 'kPEPE', szDecimals: 0, maxLeverage: 10, price: 0.012, seed: 5, vlm: 9e7, onlyIsolated: true },
+    { name: 'OLDCOIN', szDecimals: 0, maxLeverage: 3, price: 1, seed: 1, vlm: 0, isDelisted: true },
+  ];
+
+  const mk = (p) => `${(p + '1'.repeat(44)).slice(0, 40)}pump`;
+  const M = { pass: mk('Gm1Pass'), rug: mk('RugMint'), wash: mk('WashTrade'), young: mk('Young'), moon: mk('Moon'), nosoc: mk('NoSoc') };
+  const PAIR = (p) => `${(p + 'Pair' + '1'.repeat(44)).slice(0, 44)}`;
+
+  function pairs(now) {
+    const base = (mint, sym, extra) => Object.assign({
+      chainId: 'solana', dexId: 'raydium', url: `https://dexscreener.com/solana/${PAIR(sym)}`, pairAddress: PAIR(sym),
+      baseToken: { address: mint, name: `${sym} Coin`, symbol: sym }, quoteToken: { address: 'So11111111111111111111111111111111111111112', symbol: 'SOL' },
+      priceNative: '0.0000003', priceUsd: '0.000055',
+      txns: { m5: { buys: 40, sells: 30 }, h1: { buys: 420, sells: 300 }, h6: { buys: 2000, sells: 1600 }, h24: { buys: 6000, sells: 5200 } },
+      volume: { m5: 4000, h1: 40000, h6: 180000, h24: 420000 },
+      priceChange: { m5: 1.2, h1: 12, h6: 40, h24: 90 },
+      liquidity: { usd: 60000, base: 1, quote: 1 }, fdv: 62000, marketCap: 62000,
+      pairCreatedAt: now - 5 * 36e5,
+      info: { imageUrl: 'https://cdn.dexscreener.com/cms/images/x?width=64', websites: [{ label: 'Website', url: 'https://example.org' }], socials: [{ type: 'twitter', url: 'https://x.com/example' }, { type: 'telegram', url: 'https://t.me/example' }] },
+      boosts: { active: 1 },
+    }, extra);
+    const pass = base(M.pass, 'GMPASS', { dexId: 'pumpfun', liquidity: undefined });
+    delete pass.liquidity;
+    return [
+      pass,
+      base(M.rug, 'RUGME', { liquidity: { usd: 30000 }, marketCap: 300000, fdv: 300000, priceUsd: '0.0003' }),
+      base(M.wash, 'WASH', { dexId: 'meteora', liquidity: { usd: 80000 }, marketCap: 500000, fdv: 500000, volume: { m5: 9000, h1: 90000, h6: 900000, h24: 4000000 }, priceChange: { m5: 0, h1: 5, h6: 3, h24: 8 }, priceUsd: '0.0005' }),
+      base(M.young, 'YOUNG', { dexId: 'pumpfun', pairCreatedAt: now - 3 * 6e4 }),
+      base(M.moon, 'MOON', { liquidity: { usd: 200000 }, marketCap: 2e6, fdv: 2e6, priceChange: { m5: 20, h1: 150, h6: 260, h24: 300 }, priceUsd: '0.002' }),
+      base(M.nosoc, 'NOSOC', { liquidity: { usd: 45000 }, marketCap: 150000, fdv: 150000, info: undefined, priceUsd: '0.00015' }),
+      Object.assign(base(M.pass, 'GMPASS', { dexId: 'raydium', pairAddress: PAIR('GMSMALL'), liquidity: { usd: 900 }, volume: { h24: 10 } })),
+    ];
+  }
+
+  const SPL = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+  function rug(mint) {
+    const holders = (big) => [
+      { address: 'CurveATA1111111111111111111111111111111111', owner: PAIR('GMPASS'), amount: 1, pct: 70, insider: false },
+      { address: 'Whale111111111111111111111111111111111111', owner: 'WhaleOwner1111111111111111111111111111111', amount: 1, pct: big, insider: false },
+      ...Array.from({ length: 14 }, (_, k) => ({ address: `H${k}${'1'.repeat(40)}`, owner: `HO${k}${'1'.repeat(39)}`, amount: 1, pct: 1.1, insider: k === 0 })),
+    ];
+    const common = {
+      mint, tokenProgram: SPL, creator: 'Creator1111111111111111111111111111111111',
+      creatorBalance: 3e13, token: { mintAuthority: null, freezeAuthority: null, supply: 1e15, decimals: 6 },
+      mintAuthority: null, freezeAuthority: null, tokenMeta: { mutable: false },
+      knownAccounts: { [PAIR('GMPASS')]: { name: 'Pump Fun', type: 'AMM' } },
+      markets: [{ pubkey: PAIR('GMPASS'), marketType: 'pump_fun', lp: { lpLockedPct: 0 } }],
+      totalHolders: 640, rugged: false, risks: [], score_normalised: 12, topHolders: holders(6.2),
+    };
+    if (mint === M.rug) return { ...common, mintAuthority: 'Auth11111111111111111111111111111111111111', markets: [{ pubkey: PAIR('RUGME'), marketType: 'raydium', lp: { lpLockedPct: 100 } }], risks: [{ name: 'Mint Authority still enabled', level: 'danger', description: 'More tokens can be minted' }], score_normalised: 80 };
+    if (mint === M.moon) return { ...common, tokenProgram: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb', token_extensions: { transferFeeConfig: {} }, transferFee: { pct: 5 }, markets: [{ pubkey: PAIR('MOON'), marketType: 'raydium', lp: { lpLockedPct: 100 } }], knownAccounts: {}, topHolders: holders(4).slice(1) };
+    if (mint === M.wash || mint === M.nosoc) return { ...common, markets: [{ pubkey: PAIR('X'), marketType: 'raydium', lp: { lpLockedPct: 99 } }], knownAccounts: {}, topHolders: holders(3).slice(1) };
+    return common;
+  }
+
+  // 5-minute candles for the pass token: impulse 2e-5 → 1e-4, then a pullback into the 0.5-0.618 zone.
+  function memeCandles(now) {
+    const ms = 3e5;
+    const end = Math.floor(now / ms) * ms;
+    const rand = mulberry32(42);
+    const out = [];
+    for (let k = 0; k < 288; k++) {
+      const t = end - (287 - k) * ms;
+      let mid;
+      if (k < 120) mid = 2e-5 * (1 + 0.1 * Math.sin(k / 7));
+      else if (k < 180) mid = 2e-5 + ((k - 120) / 60) * 8e-5;
+      else mid = 1e-4 - ((k - 180) / 107) * 4.5e-5;
+      const o = mid * (1 + (rand() - 0.5) * 0.03);
+      const c = mid * (1 + (rand() - 0.5) * 0.03);
+      out.push([t / 1000, o, Math.max(o, c) * 1.01, Math.min(o, c) * 0.99, c, 5000 + rand() * 4000]);
+    }
+    out[out.length - 1][4] = 5.5e-5;
+    return out.reverse();
+  }
+
+  const candleCache = {};
+  function coinCandles(coin, tf, start, end) {
+    const c = COINS.find((x) => x.name === coin);
+    const ms = TF[tf];
+    const key = `${coin}:${tf}`;
+    if (!candleCache[key]) {
+      const span = 2100 * ms;
+      candleCache[key] = series({ seed: c.seed + ms, price: c.price, ms, start: end - span, end });
+    }
+    return candleCache[key].filter((k) => k.t >= Math.floor(start / ms) * ms && k.t <= end);
+  }
+
+  function hl(body, now) {
+    if (body.type === 'metaAndAssetCtxs') {
+      const universe = COINS.map((c) => ({ name: c.name, szDecimals: c.szDecimals, maxLeverage: c.maxLeverage, ...(c.onlyIsolated ? { onlyIsolated: true } : {}), ...(c.isDelisted ? { isDelisted: true } : {}) }));
+      const ctxs = COINS.map((c) => {
+        const s = coinCandles(c.name, '1h', now - 30 * 36e5, now);
+        const last = s[s.length - 1];
+        const prev = s[Math.max(0, s.length - 25)];
+        return { dayNtlVlm: String(c.vlm), funding: String(c.name === 'BTC' ? 0.0000125 : -0.000004), impactPxs: [String(last.c), String(last.c)], markPx: String(last.c), midPx: String(last.c), openInterest: '12345.6', oraclePx: String(last.c), premium: '0.0001', prevDayPx: String(prev.c) };
+      });
+      return [{ universe, marginTables: [], collateralToken: 0 }, ctxs];
+    }
+    if (body.type === 'candleSnapshot') {
+      const { coin, interval, startTime, endTime } = body.req;
+      return coinCandles(coin, interval, startTime, endTime).map((k) => ({ t: k.t, T: k.t + TF[interval] - 1, s: coin, i: interval, o: String(k.o), c: String(k.c), h: String(k.h), l: String(k.l), v: String(k.v), n: 100 }));
+    }
+    if (body.type === 'l2Book') {
+      const px = coinCandles(body.coin, '1h', now - 36e5 * 3, now).at(-1).c;
+      const lv = (dir) => Array.from({ length: 20 }, (_, k) => ({ px: String(px * (1 + dir * (k + 1) * 0.0002)), sz: String(dir < 0 ? 3 + k * 0.1 : 2 + k * 0.1), n: 3 }));
+      return { coin: body.coin, time: now, levels: [lv(-1), lv(1)] };
+    }
+    if (body.type === 'clearinghouseState') {
+      return { marginSummary: { accountValue: '1250.5' }, withdrawable: '400.1', assetPositions: [{ type: 'oneWay', position: { coin: 'BTC', szi: '0.01', entryPx: '94000', liquidationPx: '91800', leverage: { type: 'isolated', value: 20 }, marginUsed: '47', positionValue: '950', unrealizedPnl: '10', returnOnEquity: '0.2', cumFunding: { sinceOpen: '0.4' } } }] };
+    }
+    if (body.type === 'allMids') return Object.fromEntries(COINS.map((c) => [c.name, String(coinCandles(c.name, '1h', now - 36e5 * 3, now).at(-1).c)]));
+    return null;
+  }
+
+  function route(u, body, now) {
+    const h = u.hostname;
+    const p = u.pathname;
+    if (h === 'api.hyperliquid.xyz') return hl(body, now);
+    if (h === 'api.dexscreener.com') {
+      const boost = (mint, chain = 'solana', amount = 100) => ({ url: 'x', chainId: chain, tokenAddress: mint, icon: 'abc', totalAmount: amount, amount: 10, description: 'd', links: [] });
+      if (p === '/token-boosts/latest/v1') return [boost(M.pass), boost(M.pass), boost('0xabc', 'bsc'), boost(M.rug), boost(M.wash), boost(M.young)];
+      if (p === '/token-boosts/top/v1') return [boost(M.moon, 'solana', 500), boost('0xdef', 'base')];
+      if (p === '/token-profiles/latest/v1') return [boost(M.nosoc), boost(M.wash)];
+      if (p === '/community-takeovers/latest/v1') return [{ chainId: 'solana', tokenAddress: M.pass }];
+      if (p === '/metas/trending/v1') return [{ name: 'AI', slug: 'ai', marketCap: 1e8, volume: 5e6, tokenCount: 30, marketCapChange: { h24: 12 } }];
+      if (p.startsWith('/tokens/v1/solana/')) {
+        const want = p.split('/').pop().split(',');
+        return pairs(now).filter((x) => want.includes(x.baseToken.address));
+      }
+      if (p === '/latest/dex/search') return { pairs: pairs(now) };
+    }
+    if (h === 'api.geckoterminal.com') {
+      const pool = (mint, sym) => ({ id: `solana_${PAIR(sym)}`, attributes: { address: PAIR(sym), name: `${sym} / SOL` }, relationships: { base_token: { data: { id: `solana_${mint}` } } } });
+      if (p.endsWith('/trending_pools')) return { data: [pool(M.pass, 'GMPASS'), pool(M.moon, 'MOON')] };
+      if (p.endsWith('/new_pools')) return { data: [pool(M.young, 'YOUNG')] };
+      if (p.includes('/ohlcv/')) return { data: { attributes: { ohlcv_list: memeCandles(now) } } };
+    }
+    if (h === 'api.rugcheck.xyz') {
+      const m = p.match(/^\/v1\/tokens\/([^/]+)\/report/);
+      if (m) return rug(m[1]);
+    }
+    if (h === 'lite-api.jup.ag' || h === 'api.jup.ag') {
+      const want = (u.searchParams.get('query') || '').split(',');
+      return want.filter(Boolean).map((id) => ({ id, organicScore: id === M.wash ? 8 : 74, organicScoreLabel: id === M.wash ? 'low' : 'high', holderCount: 640, audit: { mintAuthorityDisabled: true, freezeAuthorityDisabled: true, topHoldersPercentage: 18, isSus: false } }));
+    }
+    if (h === 'api.alternative.me') return { data: [{ value: '62', value_classification: 'Greed', timestamp: String(Math.floor(now / 1000)) }] };
+    if (h === 'trench.bot') return { total_bundles: 3, total_holding_percentage: 4.1, creator_analysis: { holding_percentage: 3, history: { total_coins_created: 2, rug_count: 0 } } };
+    if (body && body.jsonrpc) {
+      if (body.method === 'getBalance') return { jsonrpc: '2.0', id: 1, result: { value: 1.5e9 } };
+      if (body.method === 'getTokenAccountsByOwner') return { jsonrpc: '2.0', id: 1, result: { value: body.params[1].programId === SPL ? [{ account: { data: { parsed: { info: { mint: M.pass, tokenAmount: { uiAmount: 12345 } } } } } }] : [] } };
+    }
+    return undefined;
+  }
+
+  root.MOCK_MINTS = M;
+  root.createMockFetch = function createMockFetch({ failHosts = [], now = () => Date.now() } = {}) {
+    return async function mockFetch(url, init = {}) {
+      const u = new URL(typeof url === 'string' ? url : url.url);
+      if (failHosts.includes(u.hostname)) throw new TypeError('Failed to fetch');
+      const body = init.body ? JSON.parse(init.body) : null;
+      const data = route(u, body, now());
+      if (data === undefined) return new Response('not found', { status: 404 });
+      return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+  };
+}(typeof globalThis !== 'undefined' ? globalThis : window));

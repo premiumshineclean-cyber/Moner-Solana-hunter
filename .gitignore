@@ -1,0 +1,7 @@
+node_modules/
+.monitor-state/
+__pycache__/
+*.pyc
+tests/e2e/shots/
+.DS_Store
+.harnesskit/

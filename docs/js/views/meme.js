@@ -1,0 +1,230 @@
+import { html, copyText, toast, safeUrl, extLink } from '../ui/dom.js';
+import * as f from '../ui/format.js';
+import { db, addWatch, addJournal, setManual } from '../store.js';
+import { memeSettings } from '../state.js';
+import { analyzeToken } from '../engines/memes.js';
+import { screenAr, FIELD_AR, REQUIRED } from '../engines/memeSafety.js';
+import { memeChart } from '../ui/chart.js';
+import { verdict, progressLine, errorNote, disclaimer } from '../ui/parts.js';
+import { rerender, currentHash } from '../ui/bus.js';
+
+let v = { mint: null };
+let charts = [];
+
+const MANUAL_NUM = ['bundled_pct', 'snipers_pct', 'cluster_max_pct', 'insiders_pct', 'dev_prev_rugs', 'dev_launch_count'];
+const MANUAL_BOOL = ['can_sell_tested', 'socials_recycled', 'copied_branding'];
+const SOURCE_AR = { rugcheck: 'RugCheck', dexscreener: 'DexScreener', trench: 'trench.bot', manual: 'إدخالك' };
+
+async function load(mint) {
+  v = { mint, data: null, error: null, loading: true };
+  try {
+    const d = await analyzeToken(mint, { settings: memeSettings(), manual: db.manual[mint] });
+    if (v.mint !== mint) return;
+    v.data = d;
+  } catch (e) {
+    if (v.mint === mint) v.error = e.message || 'خطأ غير معروف';
+  }
+  if (v.mint !== mint) return;
+  v.loading = false;
+  if (currentHash() === `#/meme/${encodeURIComponent(mint)}`) rerender();
+}
+
+function rescreen() {
+  const d = v.data;
+  const base = {};
+  for (const [k, val] of Object.entries(d.input)) if (d.sources[k] !== 'manual') base[k] = val;
+  const manual = db.manual[d.mint] || {};
+  const input = { ...base };
+  const sources = { ...Object.fromEntries(Object.keys(base).map((k) => [k, d.sources[k]])) };
+  for (const [k, val] of Object.entries(manual)) {
+    if (val === '' || val === null || val === undefined) continue;
+    input[k] = val;
+    sources[k] = 'manual';
+  }
+  d.input = input;
+  d.sources = sources;
+  d.screen = screenAr(input);
+}
+
+const fieldValue = (x) => (typeof x === 'boolean' ? (x ? 'نعم' : 'لا') : Number.isFinite(x) ? String(Math.round(x * 100) / 100) : String(x));
+
+function manualForm(d) {
+  const m = db.manual[d.mint] || {};
+  const missing = [...new Set([...d.screen.unknown_required, ...MANUAL_NUM.filter((k) => !(k in d.input) || d.sources[k] === 'manual')])];
+  const nums = missing.filter((k) => !MANUAL_BOOL.includes(k) && !['honeypot', 'mint_revoked', 'freeze_revoked', 'lp_burned_or_locked'].includes(k));
+  const bools = [...missing.filter((k) => ['honeypot', 'mint_revoked', 'freeze_revoked', 'lp_burned_or_locked'].includes(k)), ...MANUAL_BOOL];
+  return html`
+    <form class="panel" data-submit="manual-screen" autocomplete="off">
+      <h3>أكمل الفحص بنفسك</h3>
+      <p class="fine">هذه المعلومات لا تعطيها المصادر المجانية بشكل موثوق. خذها من ${extLink(`https://app.bubblemaps.io/sol/token/${d.mint}`, 'Bubblemaps')} أو ${extLink(`https://gmgn.ai/sol/token/${d.mint}`, 'GMGN')} ثم أدخلها هنا. اترك الحقل فارغاً إن لم تعرف.</p>
+      <div class="grid2">
+        ${nums.map((k) => html`<div class="field"><label for="m-${k}">${FIELD_AR[k]}</label><input id="m-${k}" name="${k}" type="number" inputmode="decimal" step="any" min="0" value="${m[k] ?? ''}"></div>`)}
+      </div>
+      ${bools.map((k) => html`<div class="field"><label for="m-${k}">${FIELD_AR[k]}</label>
+        <select id="m-${k}" name="${k}">
+          <option value="" ${m[k] === undefined || m[k] === '' ? 'selected' : ''}>غير معروف</option>
+          <option value="true" ${m[k] === true ? 'selected' : ''}>نعم</option>
+          <option value="false" ${m[k] === false ? 'selected' : ''}>لا</option>
+        </select></div>`)}
+      <button class="btn primary" type="submit">أعد الفحص بهذه القيم</button>
+    </form>`;
+}
+
+function planText(d) {
+  const p = d.plan;
+  return [
+    `${d.symbol} (${d.mint})`,
+    `الفحص: ${d.screen.ar.verdict}`,
+    `الحالة: ${p.stageText}`,
+    p.zone ? `منطقة الدخول: ${f.price(p.zone.lo)} - ${f.price(p.zone.hi)}` : `الدخول: ${f.price(p.entry)}`,
+    `الوقف: ${f.price(p.stop)} (-${p.slPct.toFixed(0)}%)`,
+    ...p.ladder.map((x) => `${x.text}: ${f.price(x.price)}`),
+    `الحجم: ${f.money(p.sizing.size)} | أقصى خسارة: ${f.money(p.sizing.maxLoss)}`,
+    'مونر هنتر — ليست نصيحة مالية',
+  ].join('\n');
+}
+
+function links(d) {
+  const m = d.mint;
+  const phantom = `https://phantom.app/ul/v1/fungible?token=${encodeURIComponent(`solana:101/address:${m}`)}`;
+  return html`<div class="links">
+    ${extLink(phantom, 'افتح في Phantom', '')}
+    ${extLink(d.url || `https://dexscreener.com/solana/${m}`, 'DexScreener', '')}
+    ${extLink(`https://rugcheck.xyz/tokens/${m}`, 'RugCheck', '')}
+    ${extLink(`https://app.bubblemaps.io/sol/token/${m}`, 'Bubblemaps', '')}
+    ${extLink(`https://gmgn.ai/sol/token/${m}`, 'GMGN', '')}
+    ${extLink(`https://solscan.io/token/${m}`, 'Solscan', '')}
+    ${extLink(`https://jup.ag/swap/SOL-${m}`, 'Jupiter', '')}
+  </div>`;
+}
+
+export function render({ mint }) {
+  if (v.mint !== mint) load(mint);
+  const back = html`<a class="btn" href="#/memes">كل عملات الميم</a>`;
+  if (v.loading) return html`<h1>فحص العملة</h1>${progressLine('فحص الأمان وجلب الشموع…')}`;
+  if (v.error) return html`<h1>فحص العملة</h1>${errorNote(v.error, 'reload-meme')}${back}`;
+  const d = v.data;
+  const sc = d.screen;
+  const p = d.plan;
+  const img = safeUrl(d.image);
+  const risks = d.details?.risks || [];
+  return html`
+    <div class="row" style="border:0">
+      ${img.startsWith('https://') ? html`<img class="logo" src="${img}" alt="" referrerpolicy="no-referrer" width="44" height="44">` : html`<span class="logo">${d.symbol.slice(0, 2)}</span>`}
+      <div class="name"><h1 style="margin:0">${d.symbol}</h1><small>${d.name}</small></div>
+      <div class="end">${verdict(sc)}</div>
+    </div>
+    <p class="fine num">${d.mint}</p>
+    <div class="meter">
+      <div><span>السعر</span><b class="num">${f.price(d.priceUsd)}</b></div>
+      <div><span>القيمة السوقية</span><b class="num">${f.usd(d.mcap)}</b></div>
+      <div><span>السيولة</span><b class="num">${d.dexId === 'pumpfun' ? 'منحنى pump' : f.usd(d.liq)}</b></div>
+      <div><span>حجم 24 ساعة</span><b class="num">${f.usd(d.vol.h24)}</b></div>
+      <div><span>ساعة</span><b class="num ${d.chg.h1 >= 0 ? 'long-t' : 'short-t'}">${f.pct(d.chg.h1, 0)}</b></div>
+      <div><span>العمر</span><b>${d.ageMin !== null ? f.duration(d.ageMin * 60000) : '—'}</b></div>
+    </div>
+
+    <h2>الفحص الأمني</h2>
+    <p><b>${sc.ar.verdict}</b></p>
+    ${sc.ar.hard_red_flags.length ? html`<h3>علامات خطر</h3><ul class="list-flags flag-fail">${sc.ar.hard_red_flags.map((x) => html`<li>${x}</li>`)}</ul>` : ''}
+    ${sc.ar.warnings.length ? html`<h3>تحذيرات</h3><ul class="list-flags flag-warn">${sc.ar.warnings.map((x) => html`<li>${x}</li>`)}</ul>` : ''}
+    ${sc.ar.unknown_required.length ? html`<h3>حقول أساسية مجهولة</h3><ul class="list-flags">${sc.ar.unknown_required.map((x) => html`<li>${x}</li>`)}</ul>` : ''}
+    ${sc.ar.notes.length ? html`<div class="note">${sc.ar.notes.map((x) => html`<div>${x}</div>`)}</div>` : ''}
+    ${d.details?.lpNote ? html`<p class="fine">${d.details.lpNote}</p>` : ''}
+    ${d.errors?.length ? html`<div class="note danger">${d.errors.join('، ')}</div>` : ''}
+    ${manualForm(d)}
+    <details class="panel">
+      <summary>القيم المستخدمة في الفحص ومصدر كل قيمة</summary>
+      <div class="tbl-wrap"><table class="tbl"><tbody>
+        ${Object.entries(d.input).filter(([k]) => FIELD_AR[k]).map(([k, val]) => html`<tr><td>${FIELD_AR[k]}${REQUIRED.includes(k) ? ' *' : ''}</td><td class="num">${fieldValue(val)}</td><td class="muted">${SOURCE_AR[d.sources[k]] || d.sources[k]}</td></tr>`)}
+      </tbody></table></div>
+      ${risks.length ? html`<h3>ملاحظات RugCheck</h3><ul class="list-flags">${risks.map((r) => html`<li>${r.name}${r.description ? html` <span class="fine">${r.description}</span>` : ''}</li>`)}</ul>` : ''}
+    </details>
+
+    <h2>خطة الدخول والخروج</h2>
+    <div class="ticket">
+      <div class="ticket-head"><div class="ticket-coin"><b>${d.symbol}</b></div><span class="status ${p.stage === 'zone' ? 'valid' : 'missed'}">${p.stage === 'zone' ? 'منطقة دخول' : p.stage === 'avoid' ? 'تجنّب' : 'انتظر'}</span>
+        <div class="ticket-meta"><span>${p.stageText}</span></div></div>
+      <div class="perf" aria-hidden="true"></div>
+      <div class="ticket-body">
+        <dl class="levels">
+          ${p.zone ? html`<dt>منطقة الدخول</dt><dd><span class="num">${f.price(p.zone.lo)} – ${f.price(p.zone.hi)}</span></dd><span class="delta">فيبوناتشي 0.5–0.618</span>` : html`<dt>الدخول</dt><dd><span class="num">${f.price(p.entry)}</span></dd><span class="delta">بدون شموع كافية</span>`}
+          <dt>الوقف</dt><dd><span class="num short-t">${f.price(p.stop)}</span></dd><span class="delta num">-${p.slPct.toFixed(0)}%</span>
+          ${p.impulse ? html`<dt>القمة المحلية</dt><dd><span class="num">${f.price(p.impulse.high)}</span></dd><span class="delta num">السعر تحتها ${p.offHighPct.toFixed(0)}%</span>` : ''}
+        </dl>
+        <div class="targets">${p.ladder.map((x) => html`<div><span>${x.x}x — بيع ${x.sellPct}%</span><b class="num">${f.price(x.price)}</b></div>`)}</div>
+        <div class="evidence">الحجم المقترح ${f.money(p.sizing.size)} من ميزانية ميم ${f.money(p.sizing.budget)}، وأقصى خسارة عند الوقف ${f.money(p.sizing.maxLoss)}.</div>
+      </div>
+    </div>
+    <ul class="reasons">${p.rules.map((x) => html`<li>${x}</li>`)}</ul>
+    ${p.notes.length ? html`<div class="note calm">${p.notes.map((x) => html`<div>${x}</div>`)}</div>` : ''}
+    ${d.candles?.length ? html`<div class="chart-box"><div class="legend" id="meme-legend"></div><div class="chart" id="meme-chart" role="img" aria-label="شارت 5 دقائق مع منطقة الدخول والوقف"></div></div><p class="fine">شموع 5 دقائق لآخر 24 ساعة من GeckoTerminal. الخطان البنفسجيان حدود منطقة الدخول.</p>` : html`<p class="fine">${d.candleError ? `الشموع غير متاحة الآن (${d.candleError}).` : 'لا توجد شموع كافية.'}</p>`}
+    <div class="btn-row">
+      <button class="btn primary" data-act="copy-meme">انسخ الخطة</button>
+      <button class="btn" data-act="watch-meme">راقب العملة</button>
+      <button class="btn" data-act="journal-meme">سجّل في الدفتر</button>
+    </div>
+
+    <h2>الزخم والجودة <span class="h-sub num">${d.score}/100</span></h2>
+    <ul class="reasons">${d.factors.map((x) => html`<li><span class="num ${x.d > 0 ? 'long-t' : 'short-t'}">${x.d > 0 ? '+' : ''}${x.d}</span> ${x.text}</li>`)}</ul>
+    ${d.jup ? html`<p class="fine">Jupiter: جودة التداول ${d.jup.organicScoreLabel || '—'}، عدد الحاملين ${d.jup.holderCount ?? '—'}${d.jup.audit?.isSus ? '، ومصنّفة مشبوهة' : ''}.</p>` : ''}
+
+    <h2>روابط</h2>
+    ${links(d)}
+    ${back}
+    ${disclaimer()}`;
+}
+
+export function mount() {
+  unmount();
+  const d = v.data;
+  const el = document.getElementById('meme-chart');
+  if (d?.candles?.length && el && globalThis.LightweightCharts) {
+    charts.push(memeChart(el, document.getElementById('meme-legend'), { candles: d.candles, plan: d.plan }));
+  }
+}
+
+export function unmount() {
+  for (const c of charts) c.destroy();
+  charts = [];
+}
+
+export const submits = {
+  'manual-screen': (form) => {
+    const d = v.data;
+    if (!d) return;
+    const fd = new FormData(form);
+    const values = {};
+    for (const [k, raw] of fd.entries()) {
+      const s = String(raw).trim();
+      if (s === '') continue;
+      if (s === 'true' || s === 'false') values[k] = s === 'true';
+      else if (Number.isFinite(Number(s))) values[k] = Number(s);
+    }
+    setManual(d.mint, values);
+    rescreen();
+    toast('أُعيد الفحص بقيمك', 'ok');
+    rerender();
+  },
+};
+
+export const actions = {
+  'reload-meme': () => { const m = v.mint; v = { mint: null }; location.hash = `#/meme/${encodeURIComponent(m)}`; rerender(); },
+  'copy-meme': () => v.data && copyText(planText(v.data)),
+  'watch-meme': () => {
+    const d = v.data;
+    if (!d) return;
+    const p = d.plan;
+    addWatch({
+      kind: 'meme', key: d.mint, mint: d.mint, symbol: d.symbol, side: 'long', zone: p.zone, entry: p.entry,
+      stop: p.stop, targets: p.ladder.map((x) => x.price), label: d.symbol,
+    });
+    toast('أُضيفت للمراقبة. فعّل المراقبة من صفحة التنبيهات.', 'ok');
+  },
+  'journal-meme': () => {
+    const d = v.data;
+    if (!d) return;
+    addJournal({ kind: 'meme', symbol: d.symbol, mint: d.mint, side: 'long', entry: d.priceUsd, stop: d.plan.stop, target: d.plan.ladder[0].price, qty: d.plan.sizing.size / d.priceUsd });
+    toast('سُجّلت في دفتر الصفقات', 'ok');
+  },
+};

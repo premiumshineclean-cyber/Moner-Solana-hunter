@@ -1,0 +1,112 @@
+// Shared pieces: the trade ticket, meme rows, verdict badges, icons.
+import { html, raw, safeUrl } from './dom.js';
+import * as f from './format.js';
+import { strategyById, tfLabel } from '../ta/strategies.js';
+
+export const ICON = {
+  up: raw('<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2 11 10H1z" fill="currentColor"/></svg>'),
+  down: raw('<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 10 1 2h10z" fill="currentColor"/></svg>'),
+};
+
+export const sidePill = (side) => html`<span class="side ${side}">${side === 'long' ? ICON.up : ICON.down}${f.SIDE_AR[side]}</span>`;
+export const stamp = (q) => (q ? html`<span class="stamp ${q}" title="جودة الاختبار التاريخي">${f.QUALITY_AR[q]}</span>` : '');
+export const verdict = (screen) => (screen ? html`<span class="verdict ${screen.level}">${verdictShort(screen.level)}</span>` : html`<span class="verdict incomplete">لم تُفحص</span>`);
+
+export function verdictShort(level) {
+  return { passed: 'اجتازت الفحص', caution: 'بحذر', incomplete: 'ناقصة', avoid: 'تجنّبها' }[level] || 'لم تُفحص';
+}
+
+export const trendWord = (v) => f.TREND_AR[v] ?? 'محايد';
+
+export function evidenceLine(e) {
+  if (!e || !e.all?.n) return 'لا توجد صفقات كافية في الاختبار التاريخي';
+  const a = e.all;
+  return `اختبار تاريخي على هذا السوق: ${f.count(a.n, f.TRADES)}، نسبة الربح ${Math.round(a.winRate)}%، متوسط ${f.r(a.expectancyR)} للصفقة بعد رسوم Phantom`;
+}
+
+// One perp plan as a ticket.
+export function perpTicket(res, { link = true } = {}) {
+  const s = res.signal;
+  const p = res.plan;
+  const strat = strategyById(s.strategy);
+  const e = res.evals?.[s.strategy];
+  const inner = html`
+    <div class="ticket-head">
+      <div class="ticket-coin"><b>${res.coin}</b>${sidePill(s.side)}</div>
+      ${stamp(res.quality)}
+      <div class="ticket-meta">
+        <span>${strat?.name || s.strategy}</span>
+        <span>فريم ${tfLabel(res.tf)}</span>
+        <span>${f.ago(s.time + tfMs(res.tf))}</span>
+        <span class="status ${s.status}">${f.STATUS_AR[s.status]}</span>
+      </div>
+    </div>
+    <div class="perf" aria-hidden="true"></div>
+    <div class="ticket-body">
+      ${p ? html`
+      <dl class="levels">
+        <dt>الدخول</dt><dd><span class="num">${f.price(p.limitEntry ?? p.entry)}</span></dd><span class="delta">${p.limitEntry ? 'أمر محدد' : 'السعر الحالي'}</span>
+        <dt>الوقف</dt><dd><span class="num short-t">${f.price(p.stop)}</span></dd><span class="delta num">${f.pct(p.stopPct * (p.side === 'long' ? -1 : 1), 2)}</span>
+      </dl>
+      <div class="targets">
+        ${p.targets.map((t, k) => html`<div><span>هدف ${k + 1}</span><b class="num">${f.price(t)}</b></div>`)}
+      </div>
+      <div class="lev-line">
+        <span>رافعة آمنة حتى <b class="num">${f.lev(p.safeLeverage)}</b></span>
+        <span>التصفية على <b class="num">${f.lev(Math.round(p.leverage))}</b>: <b class="num">${f.price(p.liq)}</b> <span class="muted num">(${f.pct(p.liqPct * (p.side === 'long' ? -1 : 1), 2)})</span></span>
+      </div>` : html`<p class="muted">السعر تحرك بعيداً عن الإشارة، الخطة غير صالحة الآن.</p>`}
+      <div class="evidence">${evidenceLine(e)}</div>
+    </div>`;
+  return link ? html`<a class="ticket" href="#/perp/${encodeURIComponent(res.coin)}">${inner}</a>` : html`<div class="ticket">${inner}</div>`;
+}
+
+const TF_MS = { '5m': 3e5, '15m': 9e5, '30m': 18e5, '1h': 36e5, '4h': 144e5 };
+const tfMs = (tf) => TF_MS[tf] || 36e5;
+
+export function coinRow(res) {
+  const t = res.trend || {};
+  return html`
+    <a class="row compact" href="#/perp/${encodeURIComponent(res.coin)}">
+      <div class="name"><b>${res.coin}</b><small>حتى ${res.market?.maxLeverage ?? '—'}×</small></div>
+      <div class="sub">
+        <span>فريم ${tfLabel(t.midTf)}: ${trendWord(t.mid)}</span>
+        <span>${tfLabel(t.highTf)}: ${trendWord(t.high)}</span>
+      </div>
+      <div class="end"><span class="num">${f.price(res.price)}</span><span class="num ${res.change24h >= 0 ? 'long-t' : 'short-t'}">${f.pct(res.change24h)}</span></div>
+    </a>`;
+}
+
+function logo(r) {
+  const url = safeUrl(r.image);
+  if (url !== '#' && url.startsWith('https://')) return html`<img class="logo" src="${url}" alt="" loading="lazy" referrerpolicy="no-referrer" width="44" height="44">`;
+  return html`<span class="logo" aria-hidden="true">${String(r.symbol || '?').slice(0, 2)}</span>`;
+}
+
+export function memeRow(r) {
+  const stage = r.plan?.stage;
+  const stageShort = {
+    chasing: 'تطير الآن', wait: 'انتظر التصحيح', zone: 'منطقة دخول', zoneQuiet: 'منطقة دخول بلا حجم', deep: 'تحت المنطقة', broken: 'هيكل مكسور', avoid: 'تجنّب', unknown: 'افتح الشارت',
+  }[stage];
+  return html`
+    <a class="row" href="#/meme/${encodeURIComponent(r.mint)}">
+      ${logo(r)}
+      <div class="name"><b>${r.symbol}</b><small>${r.name}</small></div>
+      <div class="sub">${verdict(r.screen)}${stageShort ? html`<span>${stageShort}</span>` : ''}<span class="num">${f.usd(r.mcap)}</span></div>
+      <div class="end">
+        <span class="score num" title="درجة الزخم والجودة">${r.rank ?? r.score ?? '—'}</span>
+        <span class="num ${r.chg?.h1 >= 0 ? 'long-t' : 'short-t'}">${f.pct(r.chg?.h1, 0)}</span>
+      </div>
+    </a>`;
+}
+
+export function progressLine(text) {
+  return html`<div class="progress" role="status"><span class="spinner" aria-hidden="true"></span><span id="progress-text">${text || 'جاري الفحص…'}</span></div>`;
+}
+
+export function errorNote(msg, retryAct) {
+  return html`<div class="note danger" role="alert">تعذّر جلب البيانات: ${msg}. ${retryAct ? html`<button class="btn" data-act="${retryAct}">حاول مرة ثانية</button>` : ''}</div>`;
+}
+
+export function disclaimer() {
+  return html`<p class="fine">أداة تحليل للاستخدام الشخصي، وليست نصيحة مالية. النتائج التاريخية لا تضمن المستقبل، والرافعة العالية قد تصفّي الحساب بحركة صغيرة. جرّب بمبالغ صغيرة أولاً.</p>`;
+}

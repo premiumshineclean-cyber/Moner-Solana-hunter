@@ -1,0 +1,138 @@
+// Everything the app remembers lives on this phone only (localStorage).
+// No accounts, no servers, no private keys.
+
+const KEY = 'moner:v1';
+
+export const DEFAULT_SETTINGS = {
+  accountUsd: 1000,
+  riskPct: 1,
+  levCap: 20,
+  perpTf: '1h',
+  perpTop: 20,
+  perpBars: 1000,
+  memeAllocPct: 15,
+  memePerTradePct: 10,
+  minLiquidity: 10000,
+  minMcap: 20000,
+  maxMcap: 50000000,
+  minVolH1: 3000,
+  minAgeMin: 10,
+  maxAgeDays: 30,
+  screenTop: 10,
+  useTrench: true,
+  autoRefreshMin: 5,
+  monitorOn: false,
+  notify: false,
+  sound: true,
+  vibrate: true,
+  keepAwake: false,
+  jupiterKey: '',
+  rpcUrl: '',
+  solAddress: '',
+  evmAddress: '',
+  liqAlertPct: 2,
+};
+
+function load() {
+  try {
+    const d = JSON.parse(localStorage.getItem(KEY) || '{}');
+    return {
+      settings: { ...DEFAULT_SETTINGS, ...(d.settings || {}) },
+      watch: Array.isArray(d.watch) ? d.watch : [],
+      journal: Array.isArray(d.journal) ? d.journal : [],
+      manual: d.manual && typeof d.manual === 'object' ? d.manual : {},
+      seenSignals: d.seenSignals && typeof d.seenSignals === 'object' ? d.seenSignals : {},
+      posFired: d.posFired && typeof d.posFired === 'object' ? d.posFired : {},
+    };
+  } catch {
+    return { settings: { ...DEFAULT_SETTINGS }, watch: [], journal: [], manual: {}, seenSignals: {}, posFired: {} };
+  }
+}
+
+export const db = load();
+
+export function save() {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(db));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function setSettings(patch) {
+  Object.assign(db.settings, patch);
+  save();
+}
+
+const uid = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+
+// A watched plan: the monitor compares live prices with its levels.
+export function addWatch(item) {
+  const existing = db.watch.find((w) => w.kind === item.kind && w.key === item.key);
+  if (existing) Object.assign(existing, item, { fired: {} });
+  else db.watch.unshift({ id: uid(), createdAt: Date.now(), fired: {}, ...item });
+  save();
+}
+
+export function removeWatch(id) {
+  db.watch = db.watch.filter((w) => w.id !== id);
+  save();
+}
+
+export function addJournal(entry) {
+  db.journal.unshift({ id: uid(), openedAt: Date.now(), status: 'open', ...entry });
+  save();
+}
+
+export function closeJournal(id, exit) {
+  const j = db.journal.find((x) => x.id === id);
+  if (!j || !Number.isFinite(exit)) return;
+  const dir = j.side === 'long' ? 1 : -1;
+  const risk = Math.abs(j.entry - j.stop);
+  j.exit = exit;
+  j.closedAt = Date.now();
+  j.status = 'closed';
+  j.R = risk > 0 ? ((exit - j.entry) * dir) / risk : null;
+  j.pnlUsd = Number.isFinite(j.qty) ? (exit - j.entry) * dir * j.qty : null;
+  save();
+}
+
+export function removeJournal(id) {
+  db.journal = db.journal.filter((x) => x.id !== id);
+  save();
+}
+
+export function setManual(mint, values) {
+  db.manual[mint] = values;
+  save();
+}
+
+// Keys a backup file must never carry: a shared backup would hand them out.
+const PRIVATE_SETTINGS = ['jupiterKey', 'rpcUrl'];
+
+export function exportData() {
+  const settings = { ...db.settings };
+  for (const k of PRIVATE_SETTINGS) delete settings[k];
+  return JSON.stringify({ ...db, settings, exportedAt: new Date().toISOString() }, null, 2);
+}
+
+export function importData(text) {
+  const d = JSON.parse(text);
+  if (!d || typeof d !== 'object' || !d.settings || typeof d.settings !== 'object') throw new Error('الملف غير صالح');
+  const settings = { ...DEFAULT_SETTINGS };
+  for (const [k, val] of Object.entries(d.settings)) {
+    if (Object.hasOwn(DEFAULT_SETTINGS, k) && typeof val === typeof DEFAULT_SETTINGS[k]) settings[k] = val;
+  }
+  for (const k of PRIVATE_SETTINGS) if (!d.settings[k]) settings[k] = db.settings[k];
+  db.settings = settings;
+  db.watch = Array.isArray(d.watch) ? d.watch : [];
+  db.journal = Array.isArray(d.journal) ? d.journal : [];
+  db.manual = d.manual && typeof d.manual === 'object' ? d.manual : {};
+  save();
+}
+
+export function wipe() {
+  localStorage.removeItem(KEY);
+  Object.assign(db, load());
+}
