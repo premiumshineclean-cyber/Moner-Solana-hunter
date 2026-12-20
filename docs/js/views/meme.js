@@ -219,10 +219,13 @@ export const actions = {
       const r = await launchForensics(d.mint, { rpcUrl: db.settings.rpcUrl });
       if (r.tooMany) toast(`العملة فيها أكثر من ${r.txCount} عملية: قديمة كثير لهالفحص`, 'warn');
       else if (r.error) toast(r.error, 'err');
-      else {
+      else if (r.partial) {
+        const lo = (x) => Math.round(x * 10) / 10;
+        toast(`القراءة ناقصة: بنادل ${lo(r.bundlePct)}% وقنّاصين ${lo(r.sniperPct)}% على الأقل. ما عبّيناهم لأن الحقيقة ممكن تكون أعلى، جرّب بعد شوي أو برابط RPC خاص`, 'warn');
+      } else {
         d.onchain = { bundled_pct: Math.round(r.bundlePct * 10) / 10, snipers_pct: Math.round(r.sniperPct * 10) / 10 };
         rescreen();
-        toast(`بنادل ${d.onchain.bundled_pct}% وقنّاصين ${d.onchain.snipers_pct}%${r.partial ? ' (على الأقل)' : ''}`, 'ok');
+        toast(`من السلسلة: بنادل ${d.onchain.bundled_pct}% وقنّاصين ${d.onchain.snipers_pct}%`, 'ok');
       }
     } catch (e) {
       toast(e.message || 'تعذّر فحص السلسلة', 'err');

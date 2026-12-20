@@ -48,10 +48,14 @@ export function radarSettings(env = process.env, config = {}) {
   };
 }
 
+// A token's name or description can hold a domain, and Telegram turns a bare
+// domain into a link. Breaking its dot keeps only the app's own links clickable.
+const defang = (s) => String(s || '').replace(/([a-z0-9-])\.([a-z]{2,})/gi, '$1․$2');
+
 export function radarMessage(a, url) {
   return [
-    a.title,
-    a.body,
+    defang(a.title),
+    defang(a.body),
     url ? `${url}#/launch/${a.mint}` : `https://dexscreener.com/solana/${a.mint}`,
     `العنوان: ${a.mint}`,
     'ليست نصيحة مالية.',

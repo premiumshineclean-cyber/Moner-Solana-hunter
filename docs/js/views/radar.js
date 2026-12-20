@@ -105,7 +105,7 @@ export function renderSetup() {
     <div class="field"><label for="r-wal">محافظ ذكية بتتابعها (حتى 10)</label>
       <textarea id="r-wal" rows="3" dir="ltr" data-change="radar-list" data-key="trackedWallets">${list('trackedWallets')}</textarea>
       <p class="fine">كل دقيقة بيشوف شو اشترت. استعملها لتكتشف عملات، مش لتنسخ بعمى: كتير محافظ بتشتري وبتبيع على اللي بينسخوها.</p></div>
-    <p class="fine">فحص السلسلة ومتابعة المحافظ بيستعملوا Solana RPC. العام مجاني بس بطيء ومحدود؛ رابط RPC خاص (مثلاً مفتاح Helius المجاني) من <a href="#/settings">الإعدادات</a> أسرع بكثير.</p>
+    <p class="fine">فحص السلسلة ومتابعة المحافظ بيستعملوا Solana RPC. العام مجاني بس بطيء ومحدود؛ رابط RPC خاص (مثلاً من Helius) من <a href="#/more">المزيد ← مفاتيح اختيارية</a> أسرع بكثير.</p>
     <div class="btn-row"><a class="btn" href="#/radar">رجوع للرادار</a></div>`;
 }
 

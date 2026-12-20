@@ -27,6 +27,7 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
   let walletsBusy = false;
   let stream = null;
   let loops = [];
+  let kicks = [];
   let changeTimer = null;
   const settings = () => {
     const s = getSettings() || {};
@@ -70,7 +71,8 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
 
   function maybeScoreAlert(l) {
     if (l.verdict !== 'promising' || !l.forensics || l.forensics.running) return;
-    const note = l.forensics.error ? ' (فحص السلسلة ما اكتمل)' : l.forensics.tooMany ? '' : ' ✓ فحص السلسلة';
+    const fz = l.forensics;
+    const note = fz.error ? ' (فحص السلسلة ما اكتمل)' : fz.tooMany ? ' (ما انفحصت السلسلة: عمليات كتير)' : fz.partial ? ' (فحص السلسلة ناقص)' : ' ✓ فحص السلسلة';
     alert(l, 'score', `🎯 ${l.symbol || R.shortAddr(l.mint)}: إطلاق واعد ${l.score}/100${note}`, summary(l), 'good');
   }
 
@@ -323,14 +325,15 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
         timers.setInterval(pollWallets, 60_000),
         timers.setInterval(saveHistory, 60_000),
       ];
-      timers.setTimeout(pollNews, 1500);
-      timers.setTimeout(pollWallets, 3000);
+      kicks = [timers.setTimeout(pollNews, 1500), timers.setTimeout(pollWallets, 3000)];
     },
     stop() {
       if (stream) stream.close();
       stream = null;
       for (const id of loops) timers.clearInterval(id);
+      for (const id of kicks) timers.clearTimeout(id);
       loops = [];
+      kicks = [];
       saveHistory();
       status.state = 'idle';
       changed();

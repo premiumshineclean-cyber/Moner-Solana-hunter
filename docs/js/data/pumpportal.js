@@ -21,6 +21,8 @@ export function openStream({ onMessage, onStatus = () => {}, subscribe = SUBSCRI
   let retry = 0;
   let timer = null;
   let since = 0;
+  let openedAt = 0;
+  let dialedAt = 0;
   const status = (state, extra = {}) => onStatus({ state, retry, ...extra });
 
   function schedule(reason) {
@@ -41,12 +43,13 @@ export function openStream({ onMessage, onStatus = () => {}, subscribe = SUBSCRI
       schedule(e?.message || 'تعذّر الاتصال');
       return;
     }
+    dialedAt = Date.now();
     status('connecting');
     const sock = ws;
     sock.onopen = () => {
       if (sock !== ws) return;
-      retry = 0;
-      since = Date.now();
+      openedAt = Date.now();
+      since = openedAt;
       for (const method of subscribe) sock.send(JSON.stringify({ method }));
       status('open');
     };
@@ -59,12 +62,18 @@ export function openStream({ onMessage, onStatus = () => {}, subscribe = SUBSCRI
     sock.onclose = (ev) => {
       if (sock !== ws) return;
       ws = null;
+      // Backing off starts over only after a connection that held: one the
+      // server keeps closing right away must not be redialled every 2 seconds.
+      if (openedAt && Date.now() - openedAt > 30_000) retry = 0;
+      openedAt = 0;
       schedule(ev?.code ? `انقطع (${ev.code})` : 'انقطع');
     };
   }
 
   const watchdog = timers.setInterval(() => {
-    if (ws && ws.readyState === 1 && since && Date.now() - since > silentMs) {
+    const stuck = ws && ws.readyState === 0 && dialedAt && Date.now() - dialedAt > silentMs;
+    const silent = ws && ws.readyState === 1 && since && Date.now() - since > silentMs;
+    if (stuck || silent) {
       try { ws.close(); } catch { /* already closing */ }
     }
   }, Math.min(30_000, silentMs));

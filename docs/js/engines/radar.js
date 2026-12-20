@@ -249,11 +249,14 @@ export function pruneHistory(hist, now, maxEntries = 6000) {
   const entries = [];
   for (const part of ['creators', 'names']) {
     for (const [k, v] of Object.entries(hist[part] || {})) {
-      const keep = v.filter((t) => t >= cut);
+      const keep = v.filter((t) => t >= cut).sort((a, b) => a - b).slice(-20);
       if (keep.length) entries.push([part, k, keep]);
     }
   }
-  entries.sort((a, b) => Math.max(...b[2]) - Math.max(...a[2]));
+  // Keys seen more than once go first: the serial-launcher and clone checks need
+  // them. Then the most recent. 20 times per key is more than any check counts.
+  const last = (e) => e[2][e[2].length - 1];
+  entries.sort((a, b) => (b[2].length > 1) - (a[2].length > 1) || last(b) - last(a));
   let total = 0;
   for (const [part, k, keep] of entries) {
     if (total + keep.length > maxEntries) break;
@@ -443,7 +446,12 @@ export function scoreLaunch(l, { now, minScore = 70 } = {}) {
     if (fz.bundlePct >= 10) { s -= 25; add('danger', `محافظ مجمّعة اشترت ${atLeast}${fz.bundlePct.toFixed(1)}% بنفس بلوك الإنشاء (${fz.bundlers} محفظة)`, RULES.bundles); } else if (fz.bundlePct >= 5) { s -= 10; add('warn', `شراء مجمّع ${atLeast}${fz.bundlePct.toFixed(1)}% بنفس بلوك الإنشاء`, RULES.bundles); }
     if (fz.sniperPct > 15) { s -= 15; add('warn', `القنّاصون اشتروا ${atLeast}${fz.sniperPct.toFixed(1)}% بأول ${SNIPE_SLOTS} بلوكات وراح يبيعوا على المشترين`, RULES.snipers); }
     if (fz.top10Pct >= 30) { s -= 20; add('danger', `أعلى 10 حاملين معهم ${fz.top10Pct.toFixed(1)}% (الحد 30%)`); }
-    if (!fz.devSold && !(fz.bundlePct >= 5) && !(fz.sniperPct > 15) && !(fz.top10Pct >= 30)) { s += 10; add('good', 'فحص السلسلة ما لقى بنادل ولا قنّاصين كتير ولا تركّز'); }
+    // A partial read only bounds the shares from below, and an unread top 10 is
+    // unknown: neither earns the clean-check bonus.
+    const clean = !fz.devSold && !(fz.bundlePct >= 5) && !(fz.sniperPct > 15) && !(fz.top10Pct >= 30);
+    if (clean && !fz.partial && Number.isFinite(fz.top10Pct)) { s += 10; add('good', 'فحص السلسلة ما لقى بنادل ولا قنّاصين كتير ولا تركّز'); } else if (clean) {
+      add('info', fz.partial ? `فحص السلسلة ناقص (قرأ ${fz.read} من ${fz.read + fz.missing} عملية): النسب الحقيقية ممكن تكون أعلى` : 'ما قدرنا نقرأ أكبر الحاملين: التركّز مش معروف');
+    }
   }
 
   const score = Math.max(0, Math.min(100, Math.round(s)));
@@ -464,10 +472,10 @@ export function checklist(l) {
     { ok: l.metaStatus === 'ok' || l.market?.links?.length ? hasLinks : null, text: 'عنده تويتر أو تيليجرام أو موقع' },
     { ok: Number.isFinite(dev) ? dev <= 5 : fz && Number.isFinite(fz.devBoughtPct) ? fz.devBoughtPct <= 5 : null, text: 'المطوّر اشترى 5% أو أقل' },
     { ok: fz && fz.devSold !== null ? !fz.devSold : null, text: 'المطوّر ما باع' },
-    { ok: l.seen === 'created' ? l.creatorCount < 3 : null, text: 'مش مُطلِق متسلسل' },
-    { ok: l.seen === 'created' ? !(l.cloneCount >= 1) : null, text: 'مش نسخة من اسم انطلق اليوم' },
-    { ok: fz ? fz.bundlePct < 10 : null, text: 'المحافظ المجمّعة أقل من 10%' },
-    { ok: fz ? fz.sniperPct <= 15 : null, text: 'القنّاصون 15% أو أقل' },
+    { ok: l.seen === 'created' ? l.creatorCount < 3 : null, text: 'ما شفنا من نفس المطوّر 3 إطلاقات اليوم' },
+    { ok: l.seen === 'created' ? !(l.cloneCount >= 1) : null, text: 'ما شفنا نفس الاسم انطلق اليوم' },
+    { ok: fz ? (fz.bundlePct >= 10 ? false : fz.partial ? null : true) : null, text: 'المحافظ المجمّعة أقل من 10%' },
+    { ok: fz ? (fz.sniperPct > 15 ? false : fz.partial ? null : true) : null, text: 'القنّاصون 15% أو أقل' },
     { ok: fz && Number.isFinite(fz.top10Pct) ? fz.top10Pct < 30 : null, text: 'أعلى 10 حاملين أقل من 30%' },
   ];
 }
