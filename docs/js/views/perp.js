@@ -9,6 +9,7 @@ import { perpChart, equityChart } from '../ui/chart.js';
 import { sidePill, stamp, evidenceLine, trendWord, progressLine, errorNote, disclaimer } from '../ui/parts.js';
 import { rerender, currentHash } from '../ui/bus.js';
 import { robustness } from '../ta/robust.js';
+import { classifyQuality } from '../ta/backtest.js';
 import { apr } from '../engines/context.js';
 import { trackPaper, isTracked } from '../paperbook.js';
 
@@ -132,7 +133,7 @@ function robustPanel(d) {
   return html`
     <h3>هل النتيجة ثابتة؟</h3>
     <div class="folds">${r.folds.map((x, k) => html`<div class="${x.n ? (x.expectancyR > 0 ? 'pos' : 'neg') : ''}"><span class="fine">الربع ${k + 1}</span><b class="num">${x.n ? f.r(x.expectancyR) : '—'}</b><span class="fine">${x.n ? f.count(x.n, f.TRADES) : "بلا صفقات"}</span></div>`)}</div>
-    <p class="fine">قسمنا التاريخ المختبر لأربع فترات متساوية. ${VERDICT_AR[r.verdict]}</p>
+    <p class="fine">قسمنا التاريخ المختبر لأربع فترات متساوية. ${VERDICT_AR[r.verdict]}${classifyQuality({ all: e.all, oos: e.oos }) !== e.quality ? ' لهيك التطبيق نزّل تقييمها درجة.' : ''}</p>
     ${mc ? html`<dl class="kv panel">
       <dt>المحاكاة</dt><dd>${mc.runs} ترتيب عشوائي لنفس الـ${f.count(mc.n, f.TRADES)}، بمخاطرة ${mc.riskPct}% من الرصيد للصفقة</dd>
       <dt>أقصى تراجع: عادةً / بأسوأ 5%</dt><dd class="num">${mc.maxDdPct.p50.toFixed(1)}% / ${mc.maxDdPct.p95.toFixed(1)}%</dd>

@@ -60,3 +60,11 @@ test("the hourly profile says how many days it really covers", () => {
   assert.equal(p.days, 10);
   assert.equal(p.busiest[0], 14);
 });
+
+test('a trade either joins the crowded side or takes the other one', async () => {
+  const { crowdFit } = await import('../docs/js/engines/context.js');
+  assert.equal(crowdFit('long', { side: 'long' }), 'with');
+  assert.equal(crowdFit('short', { side: 'long' }), 'against');
+  assert.equal(crowdFit('long', { side: null }), null);
+  assert.equal(crowdFit('long', null), null);
+});

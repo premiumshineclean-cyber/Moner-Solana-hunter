@@ -16,6 +16,8 @@
     const u = Math.max(rand(), 1e-12);
     return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rand());
   }
+  // kPEPE longs pay about 130% a year: a crowded market for the context panels.
+  const HL_FUNDING = { BTC: 0.0000125, kPEPE: 0.00015 };
   const TF = { '5m': 3e5, '15m': 9e5, '1h': 36e5, '4h': 144e5, '1d': 864e5 };
 
   function series({ seed, price, ms, start, end, vol = 0.006 }) {
@@ -137,7 +139,7 @@
         const s = coinCandles(c.name, '1h', now - 30 * 36e5, now);
         const last = s[s.length - 1];
         const prev = s[Math.max(0, s.length - 25)];
-        return { dayNtlVlm: String(c.vlm), funding: String(c.name === 'BTC' ? 0.0000125 : -0.000004), impactPxs: [String(last.c), String(last.c)], markPx: String(last.c), midPx: String(last.c), openInterest: '12345.6', oraclePx: String(last.c), premium: '0.0001', prevDayPx: String(prev.c) };
+        return { dayNtlVlm: String(c.vlm), funding: String(HL_FUNDING[c.name] ?? -0.000004), impactPxs: [String(last.c), String(last.c)], markPx: String(last.c), midPx: String(last.c), openInterest: '12345.6', oraclePx: String(last.c), premium: '0.0001', prevDayPx: String(prev.c) };
       });
       return [{ universe, marginTables: [], collateralToken: 0 }, ctxs];
     }
@@ -174,13 +176,15 @@
         f('SOL', 'B', 140, 10, 0, 0, 5 * d), f('SOL', 'A', 152, 10, 10, 120, 4.5 * d),
         f('SOL', 'A', 151, 10, 0, 0, 3 * d), f('SOL', 'B', 154, 10, -10, -30, 2.9 * d),
         f('BTC', 'B', btcEntry(), 0.01, 0, 0, 0.5 * d),
+        // A loss closed minutes ago: about 4% of the account, past the 3% daily limit.
+        f('HYPE', 'B', 30, 10, 0, 0, 20 * 6e4), f('HYPE', 'A', 25, 10, 10, -50, 5 * 6e4),
         f('@107', 'B', 1, 5, 0, 0, 0.4 * d),
       ];
     }
     if (body.type === 'predictedFundings') {
       return COINS.map((c, k) => [c.name, [
         ['BinPerp', { fundingRate: String(0.0001 + k * 0.00002), nextFundingTime: now + 36e5, fundingIntervalHours: 8 }],
-        ['HlPerp', { fundingRate: String(c.name === 'BTC' ? 0.0000125 : -0.000004), nextFundingTime: now + 6e5, fundingIntervalHours: 1 }],
+        ['HlPerp', { fundingRate: String(HL_FUNDING[c.name] ?? -0.000004), nextFundingTime: now + 6e5, fundingIntervalHours: 1 }],
         k % 3 ? ['BybitPerp', { fundingRate: '0.00008', nextFundingTime: now + 36e5, fundingIntervalHours: 8 }] : null,
       ].filter(Boolean)]);
     }

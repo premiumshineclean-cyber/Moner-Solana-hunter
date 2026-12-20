@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   trackDelivered, collectOutcomes, settleOutcomes, outcomeMessage, ledgerStats,
-  digestDue, digestKey, digestMessage, positionAlerts, TRACK_KEEP,
+  digestDue, digestKey, digestMessage, positionAlerts, lossLimitAlert, TRACK_KEEP,
 } from '../monitor/watch.mjs';
 import { markSeen } from '../monitor/scan.mjs';
 
@@ -146,4 +146,14 @@ test('a position 2R up with a stop is told to take half once', () => {
   const a = positionAlerts({ ...args, seen: {} });
   assert.deepEqual(a.items.map((i) => i.key.split('|')[0]), ['pos-tp']);
   assert.match(a.items[0].text, /سكّر نص المركز/);
+});
+
+test('a day that loses more than the limit gets one stop-trading alert', () => {
+  const trips = [{ closeTime: NOW - H, net: -25 }, { closeTime: NOW - 2 * H, net: -10 }, { closeTime: NOW - 30 * H, net: -500 }];
+  const args = { trips, accountValue: 1000, now: NOW, config: { dailyLossPct: 3 }, url: '' };
+  const a = lossLimitAlert({ ...args, seen: {} });
+  assert.equal(a.length, 1);
+  assert.match(a[0].text, /وقّف تداول/);
+  assert.equal(lossLimitAlert({ ...args, seen: { [a[0].key]: NOW } }).length, 0);
+  assert.equal(lossLimitAlert({ ...args, config: { dailyLossPct: 5 }, seen: {} }).length, 0);
 });

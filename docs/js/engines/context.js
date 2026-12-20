@@ -92,3 +92,11 @@ export function hourlyProfile(candles, { days = 60, tzOffsetMin = 0 } = {}) {
     days: Math.max(1, Math.round((end - first) / 86400000)),
   };
 }
+
+// How a trade sits against the crowd: 'with' when it joins the side that pays high
+// funding (it pays too, and the exit can get crowded), 'against' when it takes the
+// other side and collects that funding.
+export function crowdFit(side, crowd) {
+  if (!side || !crowd?.side) return null;
+  return crowd.side === side ? 'with' : 'against';
+}

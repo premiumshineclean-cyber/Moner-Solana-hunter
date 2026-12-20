@@ -7,7 +7,7 @@ import { db } from '../store.js';
 import { state, loadPositions, perpSettings } from '../state.js';
 import { markets, openOrders, userFills } from '../data/hyperliquid.js';
 import { analyzeMarket, loadCandles } from '../engines/perps.js';
-import { advise, roundTrips, tradeStats, lessons } from '../engines/positions.js';
+import { advise, roundTrips, tradeStats, lessons, periodResult, lossLimitHit } from '../engines/positions.js';
 import { strategyById, tfLabel } from '../ta/strategies.js';
 import { sidePill, progressLine, errorNote, disclaimer, trendWord } from '../ui/parts.js';
 import { rerender, currentHash } from '../ui/bus.js';
@@ -125,6 +125,21 @@ function lessonText(l) {
   }
 }
 
+const startOfToday = () => new Date(new Date().setHours(0, 0, 0, 0)).getTime();
+
+// Today's realised result against the daily loss limit from the settings.
+function dayGuard(acct) {
+  if (!pv.stats || !acct) return '';
+  const today = periodResult(pv.trips, startOfToday());
+  if (!today.n) return '';
+  const limit = Number(db.settings.dailyLossPct) || 0;
+  const lossPct = acct.accountValue > 0 ? (-today.net / acct.accountValue) * 100 : 0;
+  if (lossLimitHit(today, acct.accountValue, limit)) {
+    return html`<div class="note danger">وصلت حد الخسارة اليومي: خسرت <span class="num">${f.money(today.net)}</span> اليوم (<span class="num">${lossPct.toFixed(1)}%</span> من الحساب، والحد <span class="num">${limit}%</span>). القاعدة: وقّف تداول لليوم. الخسارة ورا الخسارة بتجي من القرارات العصبية، والسوق لساته هون بكرة.</div>`;
+  }
+  return html`<p class="fine">اليوم: ${f.count(today.n, f.TRADES)} مغلقة، الصافي <span class="num ${today.net >= 0 ? 'long-t' : 'short-t'}">${f.money(today.net)}</span>${limit ? html`، وحد الخسارة اليومي <span class="num">${limit}%</span> من الحساب` : ''}.</p>`;
+}
+
 function performance() {
   const s = pv.stats;
   if (pv.fillsFailed) return html`<div class="note">تعذّرت قراءة سجل التنفيذ من Hyperliquid الآن. جرّب التحديث بعد شوي.</div>`;
@@ -146,7 +161,7 @@ function performance() {
       <dt>أفضل / أسوأ صفقة</dt><dd class="num">${f.money(s.best)} / ${f.money(s.worst)}</dd>
       <dt>أطول سلسلة خسائر</dt><dd class="num">${s.maxLosingStreak}</dd>
       ${s.avgHoldMs ? html`<dt>متوسط مدة الصفقة</dt><dd>${f.duration(s.avgHoldMs)}</dd>` : ''}
-      <dt>شراء / بيع</dt><dd><span class="num">${s.longs.n}</span>: <span class="num">${f.money(s.longs.net)}</span> · <span class="num">${s.shorts.n}</span>: <span class="num">${f.money(s.shorts.net)}</span></dd>
+      <dt>شراء / بيع</dt><dd>${f.count(s.longs.n, f.TRADES)}: <span class="num">${f.money(s.longs.net)}</span> · ${f.count(s.shorts.n, f.TRADES)}: <span class="num">${f.money(s.shorts.net)}</span></dd>
     </dl>
     ${ls.length ? html`<h3>شو بتقول أرقامك</h3><ul class="advice">${ls.map((l) => html`<li class="${l.code === 'side' ? 'hold' : 'protect'}">${lessonText(l)}</li>`)}</ul>` : ''}
     <div class="tbl-wrap"><table class="tbl">
@@ -173,6 +188,7 @@ export function render() {
   const acct = pv.account;
   return html`${head}
     ${acct ? html`<dl class="kv panel"><dt>قيمة الحساب</dt><dd class="num">${f.money(acct.accountValue)}</dd><dt>قابل للسحب</dt><dd class="num">${f.money(acct.withdrawable)}</dd><dt>آخر تحديث</dt><dd>${f.ago(pv.at)}</dd></dl>` : ''}
+    ${dayGuard(acct)}
     <div class="btn-row"><button class="btn" data-act="reload-positions">حدّث الآن</button></div>
     <h2>المراكز المفتوحة</h2>
     ${pv.rows.length ? pv.rows.map(card) : html`<p class="muted">لا توجد مراكز مفتوحة.</p>`}

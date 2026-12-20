@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { protection, swingStop, advise, roundTrips, tradeStats, lessons } from '../docs/js/engines/positions.js';
+import { protection, swingStop, advise, roundTrips, tradeStats, lessons, periodResult, lossLimitHit } from '../docs/js/engines/positions.js';
 
 const long = { coin: 'BTC', side: 'long', size: 0.1, entryPx: 100, liquidationPx: 80, leverage: 5, positionValue: 1000, unrealizedPnl: 0 };
 const order = (o) => ({ coin: 'BTC', side: 'sell', limitPx: NaN, sz: 0.1, isTrigger: false, triggerPx: NaN, orderType: 'Limit', reduceOnly: true, isPositionTpsl: false, ...o });
@@ -181,4 +181,14 @@ test('a swing stop already above the 1R floor is kept', () => {
   const it = a.items.find((x) => x.code === 'no-stop');
   assert.ok(Math.abs(it.px - (103 - 0.25 * 1.04)) < 1e-9);
   assert.equal(it.floor, null);
+});
+
+test('the realised result of a period and the daily loss limit', () => {
+  const trips = [{ closeTime: 100, net: -20 }, { closeTime: 200, net: -15 }, { closeTime: 300, net: 5 }, { closeTime: 50, net: 999 }];
+  const r = periodResult(trips, 100);
+  assert.deepEqual(r, { n: 3, net: -30, wins: 1 });
+  assert.equal(lossLimitHit(r, 1000, 3), true);
+  assert.equal(lossLimitHit(r, 1000, 5), false);
+  assert.equal(lossLimitHit(r, 0, 3), false, 'no account value, no verdict');
+  assert.equal(lossLimitHit(r, 1000, 0), false, 'a limit of 0 is off');
 });

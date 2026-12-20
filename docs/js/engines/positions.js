@@ -253,3 +253,14 @@ export function lessons(s) {
   }
   return out;
 }
+
+// Realised result of the round trips closed since `since`.
+export function periodResult(trips, since) {
+  const t = (trips || []).filter((x) => x.closeTime >= since);
+  return { n: t.length, net: t.reduce((s, x) => s + x.net, 0), wins: t.filter((x) => x.net > 0).length };
+}
+
+// True once a period lost at least `limitPct` of the account. A limit of 0 is off.
+export function lossLimitHit(result, accountValue, limitPct) {
+  return accountValue > 0 && limitPct > 0 && result.net <= -(limitPct / 100) * accountValue;
+}

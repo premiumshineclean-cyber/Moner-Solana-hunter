@@ -125,12 +125,42 @@ export function stats(trades) {
 
 // strong: enough trades, solid edge over the whole test and still positive recently.
 // medium: positive edge but thin or less convincing. weak: no edge, or too few trades.
-export function classifyQuality({ all, oos }) {
+// Walk-forward folds: the bars from `from` to `to` split into k equal stretches,
+// with the stats of the trades that entered in each.
+export function folds(trades, from, to, k = 4) {
+  const span = Math.max(1, to - from);
+  return Array.from({ length: k }, (_, j) => {
+    const a = from + Math.floor((span * j) / k);
+    const b = j === k - 1 ? Math.max(to, a + 1) : from + Math.floor((span * (j + 1)) / k);
+    return { from: a, to: b, ...stats((trades || []).filter((t) => t.entryIndex >= a && t.entryIndex < b)) };
+  });
+}
+
+// steady: every fold with trades made money; mostly: at least 3 did; patchy:
+// fewer; thin: under 3 folds have trades at all.
+export function consistency(trades, from, to, k = 4) {
+  const fs = folds(trades, from, to, k);
+  const withTrades = fs.filter((x) => x.n > 0);
+  const positive = withTrades.filter((x) => x.expectancyR > 0).length;
+  const verdict = withTrades.length < 3 ? 'thin' : positive === withTrades.length ? 'steady' : positive >= 3 ? 'mostly' : 'patchy';
+  return { folds: fs, positive, covered: withTrades.length, verdict };
+}
+
+function baseQuality({ all, oos }) {
   if (!all || all.n < 5 || !(all.expectancyR > 0)) return 'weak';
   if (all.n >= 12 && all.expectancyR >= 0.15 && all.profitFactor >= 1.3 && oos && oos.n >= 3 && oos.expectancyR > 0) {
     return 'strong';
   }
   return all.profitFactor >= 1.1 ? 'medium' : 'weak';
+}
+
+// An edge that lives in one stretch of history is more often luck than skill,
+// so a patchy record costs one grade.
+export function classifyQuality({ all, oos, consistency: c = null }) {
+  const q = baseQuality({ all, oos });
+  if (c && q === 'strong' && c.verdict === 'patchy') return 'medium';
+  if (c && q === 'medium' && c.covered >= 3 && c.positive <= 1) return 'weak';
+  return q;
 }
 
 export function evaluateStrategy(ctx, strategy, opts = {}) {
@@ -139,7 +169,9 @@ export function evaluateStrategy(ctx, strategy, opts = {}) {
   const split = o.startIndex + Math.floor(Math.max(0, ctx.n - o.startIndex) * (1 - o.recentFrac));
   const all = stats(trades);
   const oos = stats(trades.filter((t) => t.entryIndex >= split));
-  return { id: strategy.id, all, oos, quality: classifyQuality({ all, oos }), trades, open, split };
+  const c = consistency(trades, o.startIndex, ctx.n);
+  const cons = { verdict: c.verdict, positive: c.positive, covered: c.covered };
+  return { id: strategy.id, all, oos, consistency: cons, quality: classifyQuality({ all, oos, consistency: cons }), trades, open, split };
 }
 
 export function equityCurve(trades) {

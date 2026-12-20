@@ -20,11 +20,13 @@ import { fileURLToPath } from 'node:url';
 import { scanPerps } from '../docs/js/engines/perps.js';
 import { scanMemes } from '../docs/js/engines/memes.js';
 import { setFetch, relaxLimits } from '../docs/js/data/http.js';
-import { account, openOrders, mids, candles } from '../docs/js/data/hyperliquid.js';
+import { account, openOrders, mids, candles, userFills } from '../docs/js/data/hyperliquid.js';
+import { roundTrips } from '../docs/js/engines/positions.js';
 import { advanceTrades } from '../docs/js/engines/paper.js';
-import { trackDelivered, collectOutcomes, settleOutcomes, digestDue, digestKey, digestMessage, positionAlerts } from './watch.mjs';
+import { trackDelivered, collectOutcomes, settleOutcomes, digestDue, digestKey, digestMessage, positionAlerts, lossLimitAlert } from './watch.mjs';
 import { strategyById, tfLabel } from '../docs/js/ta/strategies.js';
 import * as f from '../docs/js/ui/format.js';
+import { crowdFit } from '../docs/js/engines/context.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const QUALITY_RANK = { weak: 0, medium: 1, strong: 2 };
@@ -52,6 +54,13 @@ export function appUrl(env = process.env) {
   return owner && name ? `https://${owner.toLowerCase()}.github.io/${name}/` : '';
 }
 
+function crowdText(side, crowd) {
+  const fit = crowdFit(side, crowd);
+  if (fit === 'with') return `⚠️ جهة ${side === 'long' ? 'الشراء' : 'البيع'} مزدحمة: التمويل ${Math.abs(crowd.apr).toFixed(0)}% سنوياً، والخروج ممكن يكون زحمة.`;
+  if (fit === 'against') return `✓ عكس الجهة المزدحمة: بتقبض تمويل حوالي ${Math.abs(crowd.apr).toFixed(0)}% سنوياً.`;
+  return '';
+}
+
 export function perpMessage(r, url) {
   const s = r.signal;
   const p = r.plan;
@@ -64,6 +73,7 @@ export function perpMessage(r, url) {
     `الأهداف ${p.targets.map(f.price).join(' / ')}`,
     `رافعة آمنة حتى ${p.safeLeverage}× | التصفية على ${Math.round(p.leverage)}×: ${f.price(p.liq)}`,
     `الاختبار: ${f.count(e.all.n, f.TRADES)}، ${Math.round(e.all.winRate)}% ربح، ${f.r(e.all.expectancyR)} للصفقة بعد الرسوم`,
+    crowdText(p.side, r.crowd),
     url ? `${url}#/perp/${encodeURIComponent(r.coin)}` : '',
     'ليست نصيحة مالية.',
   ].filter(Boolean).join('\n');
@@ -182,12 +192,19 @@ async function main(argv) {
   const address = (process.env.HL_ADDRESS || (fixtures ? '0x' + '1'.repeat(40) : '')).trim();
   if (address && !/^0x[0-9a-fA-F]{40}$/.test(address)) console.warn('HL_ADDRESS is not a 0x address: positions skipped.');
   else if (address) {
+    let acc = null;
     try {
-      const [acc, orders, px] = await Promise.all([account(address), openOrders(address), mids()]);
+      let orders;
+      let px;
+      [acc, orders, px] = await Promise.all([account(address), openOrders(address), mids()]);
       const analyses = Object.fromEntries((perps?.results || []).map((r) => [r.coin, r]));
       positions = positionAlerts({ account: acc, orders, mids: px, prev: state.pos, seen: state.seen || {}, now, config: config.positions, url, analyses });
       items.push(...positions.items);
     } catch (e) { console.warn('positions check failed:', e.message); }
+    if (acc) try {
+      const fills = await userFills(address);
+      items.push(...lossLimitAlert({ trips: roundTrips(fills).closed, accountValue: acc.accountValue, now, config: config.positions, seen: state.seen || {}, url }));
+    } catch (e) { console.warn('daily loss check failed:', e.message); }
   }
   items.push(...collectMessages({ perps, memes, config, state, url, now }));
   items.push(...collectOutcomes(state, url));

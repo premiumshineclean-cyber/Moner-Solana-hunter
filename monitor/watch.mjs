@@ -3,7 +3,7 @@
 // watches the user's own Hyperliquid positions (read-only, from HL_ADDRESS).
 // Pure functions: scan.mjs fetches the data and sends the messages.
 import { paperFromPlan, ACTIVE, PAPER } from '../docs/js/engines/paper.js';
-import { protection, advise } from '../docs/js/engines/positions.js';
+import { protection, advise, periodResult, lossLimitHit } from '../docs/js/engines/positions.js';
 import { PHANTOM_FEE_PCT } from '../docs/js/engines/perps.js';
 import { strategyById, tfLabel } from '../docs/js/ta/strategies.js';
 import * as f from '../docs/js/ui/format.js';
@@ -191,4 +191,20 @@ export function positionAlerts({ account, orders = [], mids = {}, prev, seen = {
     push(`pos-closed|${k}|${v.openedAt}`, lines(`📤 تسكّر مركز ${coin} ${f.SIDE_AR[side] || side}. النتيجة الحقيقية بصفحة «مراكزي».`, ...tail));
   }
   return { items, snapshot };
+}
+
+// One alert per UTC day once the round trips closed in the last 24 hours lost
+// `dailyLossPct` of the account (0 turns it off).
+export function lossLimitAlert({ trips, accountValue, now = Date.now(), config = {}, seen = {}, url = '' }) {
+  const limit = config.dailyLossPct ?? 3;
+  const r = periodResult(trips, now - 86_400_000);
+  if (!lossLimitHit(r, accountValue, limit)) return [];
+  const key = `pos-dayloss|${new Date(now).toISOString().slice(0, 10)}`;
+  if (seen[key]) return [];
+  return [{ key, text: lines(
+    `🛑 خسارتك المحققة آخر 24 ساعة ${f.money(r.net)} (${((-r.net / accountValue) * 100).toFixed(1)}% من الحساب، والحد ${limit}%).`,
+    'القاعدة: وقّف تداول لليوم. الخسارة ورا الخسارة بتجي من القرارات العصبية، والسوق لساته هون بكرة.',
+    link(url, 'positions'),
+    DISCLAIMER,
+  ) }];
 }

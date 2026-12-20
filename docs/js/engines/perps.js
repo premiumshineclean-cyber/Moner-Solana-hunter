@@ -105,7 +105,7 @@ export function analyzeMarket(market, candles, opts = {}, live = null) {
   const evals = {};
   for (const s of STRATEGIES) {
     const e = evaluateStrategy(ctx, s, { startIndex, feePct: o.feePct });
-    evals[s.id] = o.detail ? e : { id: e.id, all: e.all, oos: e.oos, quality: e.quality, open: e.open };
+    evals[s.id] = o.detail ? e : { id: e.id, all: e.all, oos: e.oos, consistency: e.consistency, quality: e.quality, open: e.open };
   }
   const allowed = STRATEGIES.filter((s) => evals[s.id].quality !== 'weak');
   const price = Number.isFinite(market.markPx) ? market.markPx : ctx.c[i];
@@ -172,6 +172,13 @@ export async function scanPerps({ settings = {}, watch = [], onProgress = () => 
       results.push(analyzeMarket(m, candles, o, live));
     } catch (e) {
       results.push({ coin: m.coin, market: m, error: e.message });
+    }
+  }
+  // One request gives every coin's funding on Hyperliquid, Binance and Bybit.
+  const pf = await predictedFundings().catch(() => null);
+  if (pf) {
+    for (const r of results) {
+      if (!r.error) r.crowd = crowding({ hlHourly: r.market.funding, venues: pf[r.coin] || [], avg7d: null, premium: r.market.premium });
     }
   }
   const ok = results.filter((r) => !r.error);

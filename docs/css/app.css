@@ -257,3 +257,5 @@ img.img-broken { visibility: hidden; }
 /* .num is inline-block for inline numbers; a table cell must stay a table cell or the row breaks apart. */
 td.num, th.num { display: table-cell; }
 .tbl td.num { text-align: right; }
+.crowd-note { margin: 8px 0 0; font-size: 13px; color: var(--amber); }
+.crowd-note.good { color: var(--long); }

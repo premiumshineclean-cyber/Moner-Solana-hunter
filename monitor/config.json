@@ -4,7 +4,8 @@
   "digestHourUtc": 6,
   "positions": {
     "liqAlertPct": 3,
-    "remindHours": 2
+    "remindHours": 2,
+    "dailyLossPct": 3
   },
   "perps": {
     "tf": "1h",

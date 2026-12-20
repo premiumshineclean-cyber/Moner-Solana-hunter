@@ -3,16 +3,9 @@
 // the same trades in thousands of random orders, at the user's risk per trade,
 // to see the drawdowns and losing runs chance alone can produce. Seeded, so the
 // same trades always give the same numbers.
-import { stats } from './backtest.js';
+import { folds, consistency } from './backtest.js';
 
-export function folds(trades, from, to, k = 4) {
-  const span = Math.max(1, to - from);
-  return Array.from({ length: k }, (_, j) => {
-    const a = from + Math.floor((span * j) / k);
-    const b = j === k - 1 ? Math.max(to, a + 1) : from + Math.floor((span * (j + 1)) / k);
-    return { from: a, to: b, ...stats((trades || []).filter((t) => t.entryIndex >= a && t.entryIndex < b)) };
-  });
-}
+export { folds };
 
 export function mulberry32(seed) {
   let a = seed >>> 0;
@@ -81,17 +74,14 @@ export function monteCarlo(rs, { runs = 2000, riskPct = 1, seed = 7, ruinPct = 5
   };
 }
 
-// steady: every fold with trades is positive; mostly: at least 3 of 4; patchy: less.
+// The verdict is the one the strategy's quality grade was given (see consistency).
 export function robustness(evaluation, { from, to, riskPct = 1, runs = 2000, seed = 7 } = {}) {
   const trades = evaluation?.trades || [];
-  const fs = folds(trades, from, to, 4);
-  const withTrades = fs.filter((x) => x.n > 0);
-  const positive = withTrades.filter((x) => x.expectancyR > 0).length;
-  const verdict = withTrades.length < 3 ? 'thin' : positive === withTrades.length ? 'steady' : positive >= 3 ? 'mostly' : 'patchy';
+  const { folds: fs, positive, covered, verdict } = consistency(trades, from, to, 4);
   return {
     folds: fs,
     positive,
-    covered: withTrades.length,
+    covered,
     verdict,
     mc: trades.length >= 5 ? monteCarlo(trades.map((t) => t.R), { runs, riskPct, seed }) : null,
   };

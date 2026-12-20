@@ -32,6 +32,7 @@ export const DEFAULT_SETTINGS = {
   evmAddress: '',
   liqAlertPct: 2,
   paperAuto: true,
+  dailyLossPct: 3,
 };
 
 // A paper trade read back from storage or a backup must have the fields the

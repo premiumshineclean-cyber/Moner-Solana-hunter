@@ -7,6 +7,7 @@ walks every screen at 390x844 and fails on any console error or page error.
 
 import argparse
 import base64
+import datetime
 import functools
 import http.server
 import json
@@ -178,6 +179,9 @@ def main():
         main_text = page.inner_text("main")
         check("position without stop is flagged", "ما في وقف خسارة" in main_text)
         check("real results from fills", page.locator(".meter").count() >= 1 and "صفقات مغلقة" in main_text)
+        now = datetime.datetime.now()
+        if now.hour or now.minute > 10:  # the mock loss closed 5 minutes ago and must fall on today
+            check("daily loss limit stops the day", "وصلت حد الخسارة اليومي" in main_text)
         shot("11-positions")
         page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
         shot("12-positions-results")

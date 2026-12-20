@@ -2,6 +2,7 @@
 import { html, raw, safeUrl } from './dom.js';
 import * as f from './format.js';
 import { strategyById, tfLabel } from '../ta/strategies.js';
+import { crowdFit } from '../engines/context.js';
 
 export const ICON = {
   up: raw('<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2 11 10H1z" fill="currentColor"/></svg>'),
@@ -56,8 +57,18 @@ export function perpTicket(res, { link = true } = {}) {
         <span>التصفية على <b class="num">${f.lev(Math.round(p.leverage))}</b>: <b class="num">${f.price(p.liq)}</b> <span class="muted num">(${f.pct(p.liqPct * (p.side === 'long' ? -1 : 1), 2)})</span></span>
       </div>` : html`<p class="muted">السعر تحرك بعيداً عن الإشارة، الخطة غير صالحة الآن.</p>`}
       <div class="evidence">${evidenceLine(e)}</div>
+      ${crowdLine(s.side, res.crowd)}
     </div>`;
   return link ? html`<a class="ticket" href="#/perp/${encodeURIComponent(res.coin)}">${inner}</a>` : html`<div class="ticket">${inner}</div>`;
+}
+
+// One line on how the signal sits against crowded funding, or nothing.
+export function crowdLine(side, crowd) {
+  const fit = crowdFit(side, crowd);
+  if (!fit) return '';
+  const apr = Math.abs(crowd.apr).toFixed(0);
+  if (fit === 'against') return html`<p class="crowd-note good">الصفقة عكس الجهة المزدحمة: بتقبض تمويل حوالي <span class="num">${apr}%</span> سنوياً.</p>`;
+  return html`<p class="crowd-note">جهة ${side === 'long' ? 'الشراء' : 'البيع'} مزدحمة: التمويل <span class="num">${apr}%</span> سنوياً${crowd.confirmed ? ' وعلى Binance وBybit كمان' : ''}. بتدفع تمويل، والخروج ممكن يكون زحمة.</p>`;
 }
 
 const TF_MS = { '5m': 3e5, '15m': 9e5, '30m': 18e5, '1h': 36e5, '4h': 144e5 };

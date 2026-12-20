@@ -53,3 +53,24 @@ test('robustness names steady, patchy and thin histories', () => {
   assert.equal(robustness({ trades: [tr(10, 1)] }, { from: 0, to: 100 }).verdict, 'thin');
   assert.equal(robustness({ trades: [tr(10, 1)] }, { from: 0, to: 100 }).mc, null);
 });
+
+test('an edge that lives in one stretch of the history is downgraded', async () => {
+  const { classifyQuality } = await import('../docs/js/ta/backtest.js');
+  const all = { n: 20, expectancyR: 0.3, profitFactor: 1.6 };
+  const oos = { n: 5, expectancyR: 0.2 };
+  assert.equal(classifyQuality({ all, oos }), 'strong');
+  assert.equal(classifyQuality({ all, oos, consistency: { verdict: 'patchy', positive: 2, covered: 4 } }), 'medium');
+  assert.equal(classifyQuality({ all, oos, consistency: { verdict: 'mostly', positive: 3, covered: 4 } }), 'strong');
+  const med = { n: 8, expectancyR: 0.2, profitFactor: 1.2 };
+  assert.equal(classifyQuality({ all: med, oos }), 'medium');
+  assert.equal(classifyQuality({ all: med, oos, consistency: { verdict: 'patchy', positive: 1, covered: 4 } }), 'weak');
+  assert.equal(classifyQuality({ all: med, oos, consistency: { verdict: 'patchy', positive: 2, covered: 4 } }), 'medium');
+});
+
+test('consistency counts the quarters of the history that made money', async () => {
+  const { consistency } = await import('../docs/js/ta/backtest.js');
+  const tr = (entryIndex, R) => ({ entryIndex, R, bars: 1 });
+  const c = consistency([tr(0, 1), tr(30, -1), tr(60, 1), tr(90, 1)], 0, 100);
+  assert.deepEqual([c.covered, c.positive, c.verdict], [4, 3, 'mostly']);
+  assert.equal(consistency([tr(0, 1), tr(1, 1)], 0, 100).verdict, 'thin');
+});
