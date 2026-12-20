@@ -4,7 +4,7 @@ import { html, toast } from '../ui/dom.js';
 import * as f from '../ui/format.js';
 import { db, setSettings } from '../store.js';
 import { radar } from '../radarRuntime.js';
-import { STAGE_AR, VERDICT_AR, SNIPE_SLOTS, checklist, shortAddr, isAddress } from '../engines/radar.js';
+import { STAGE_AR, VERDICT_AR, SNIPE_SLOTS, CHECK_WHY_AR, PUMP, checklist, shortAddr, isAddress } from '../engines/radar.js';
 import { rerender, currentHash } from '../ui/bus.js';
 import { progressLine, errorNote, disclaimer } from '../ui/parts.js';
 
@@ -71,7 +71,9 @@ function planSection(l) {
       <ul>${p.exits.map((x) => html`<li>${x.text}${rule(x.rule)}${p.levels ? html` <span class="num fine">${f.price(x.mult === 2 ? p.levels.x2 : p.levels.x4)}</span>` : ''}</li>`)}</ul>
       <h3>الحماية</h3>
       <ul>${p.stops.map((x) => html`<li>${x.text}${rule(x.rule)}</li>`)}</ul>
-      ${p.levels ? html`<p class="fine">الأسعار مثال إذا دخلت هلق على ${f.price(p.levels.entry)}: الوقف −30% عند ${f.price(p.levels.stop)}. احسبها من سعر دخولك الفعلي.</p>` : ''}
+      ${p.levels?.anchor === 'graduation'
+        ? html`<p class="fine">الأسعار محسوبة من مستوى التخرج ${f.price(p.levels.entry)}، يعني إذا دخلت عند الرجعة: الوقف −30% عند ${f.price(p.levels.stop)}.${p.levels.price > 0 ? ` السعر هلق ${f.price(p.levels.price)}.` : ''} احسبها من سعر دخولك الفعلي.</p>`
+        : p.levels ? html`<p class="fine">الأسعار مثال إذا دخلت هلق على ${f.price(p.levels.entry)}: الوقف −30% عند ${f.price(p.levels.stop)}. احسبها من سعر دخولك الفعلي.</p>` : ''}
     </div>`;
 }
 
@@ -117,14 +119,14 @@ export function render({ mint }) {
     ${v.loading ? progressLine('جلب بيانات السوق…') : ''}
     ${v.error ? errorNote(v.error, 'launch-reload') : ''}
     ${dangers.length ? html`<div class="note danger">${dangers.map((x) => x.text).join('. ')}. الأفضل تبعد عنها.</div>` : ''}
-    ${p !== null ? html`<div class="curve"><progress max="100" value="${p}" aria-label="منحنى الإطلاق ${p}%"></progress><span class="fine">${l.migrated ? 'تخرجت من منحنى pump.fun' : `منحنى الإطلاق تقريباً ${p}%: التخرج عند 100% (قيمة سوقية حوالي 70 ألف دولار)`}</span></div>` : ''}
+    ${p !== null ? html`<div class="curve"><progress max="100" value="${p}" aria-label="منحنى الإطلاق ${p}%"></progress><span class="fine">${l.migrated ? 'تخرجت من منحنى pump.fun' : `منحنى الإطلاق تقريباً ${p}%: التخرج عند 100% (قيمة سوقية حوالي ${l.market?.solUsd > 0 ? f.usd(PUMP.gradMcapSol * l.market.solUsd) : '70 ألف دولار'})`}</span></div>` : ''}
     ${l.market ? marketPanel(l.market) : ''}
 
     <h2>ليش هالتقييم</h2>
     ${l.flags?.length ? html`<ul class="flags">${l.flags.map((x) => html`<li class="${x.level}">${x.text}${rule(x.rule)}</li>`)}</ul>` : html`<p class="muted">لسا ما في معلومات كافية.</p>`}
 
     <h2>قائمة الفحص قبل الشراء</h2>
-    <ul class="checklist">${checklist(l).map((c) => html`<li class="${c.ok === true ? 'ok' : c.ok === false ? 'bad' : 'unk'}"><span aria-hidden="true">${c.ok === true ? '✓' : c.ok === false ? '✗' : '؟'}</span> ${c.text}${c.ok === null ? html` <span class="fine">(ما انفحص بعد)</span>` : ''}</li>`)}</ul>
+    <ul class="checklist">${checklist(l).map((c) => html`<li class="${c.ok === true ? 'ok' : c.ok === false ? 'bad' : 'unk'}"><span aria-hidden="true">${c.ok === true ? '✓' : c.ok === false ? '✗' : '؟'}</span> ${c.text}${c.ok === null ? html` <span class="fine">(${CHECK_WHY_AR[c.why] || 'مش معروف'})</span>` : ''}</li>`)}</ul>
 
     <h2>فحص السلسلة</h2>
     ${forensicsPanel(l)}

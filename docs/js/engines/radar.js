@@ -16,6 +16,12 @@ const K = PUMP.initVSol * PUMP.initVTokens;
 PUMP.startMcapSol = (K * PUMP.supply) / PUMP.initVTokens ** 2;
 PUMP.gradMcapSol = (K * PUMP.supply) / (PUMP.initVTokens - PUMP.curveTokens) ** 2;
 
+// USD per token at graduation, where the PumpSwap pool opens, from the SOL price.
+export const gradPriceUsd = (solUsd) => (solUsd > 0 ? (PUMP.gradMcapSol / PUMP.supply) * solUsd : NaN);
+// Within this multiple of its graduation price a graduated coin is near the
+// level a retest is bought at; above it, buying is chasing.
+export const GRAD_ZONE = 1.5;
+
 export const SNIPE_SLOTS = 3; // blocks after creation that count as sniping
 export const HISTORY_MS = 24 * 3600_000;
 export const STAGE_AR = { fresh: 'لسا منطلقة', early: 'بداية المنحنى', running: 'ماشية', graduating: 'قرب التخرج', migrated: 'تخرجت', stalled: 'واقفة' };
@@ -264,6 +270,15 @@ export function stageOf(l, now) {
   if (age > 20 * 60_000 && !(p >= 0.08)) return 'stalled';
   if (age < 3 * 60_000 && !(p >= 0.08)) return 'fresh';
   return 'early';
+}
+
+// How many times its graduation price a graduated coin trades at; NaN when it
+// has not graduated or a price is unknown.
+export function gradMultiple(l) {
+  if (!l?.migrated) return NaN;
+  const g = gradPriceUsd(l.market?.solUsd);
+  const p = l.market?.priceUsd;
+  return g > 0 && p > 0 ? p / g : NaN;
 }
 
 // --- creator and name history --------------------------------------------------
@@ -518,6 +533,8 @@ export function scoreLaunch(l, { now, minScore = 70 } = {}) {
   if (stage === 'stalled') { s -= 15; add('warn', 'واقفة: مرّ وقت وما في اهتمام'); }
   if (stage === 'graduating') add('info', 'قرب التخرج كتير قنّاصين بيبيعوا: الأفضل تبيع جزء قبله وترجع تشتري هبوط ما بعده', RULES.beforeMigration);
   if (l.migrated) { s += 5; add('good', 'تخرجت للمنصة الكبيرة (تقريباً 1% بس من الإطلاقات بيوصلوا)', RULES.fewGraduate); }
+  const above = gradMultiple(l);
+  if (above >= GRAD_ZONE) add('warn', `فوق مستوى التخرج بـ ${above.toFixed(1)}x: لا تطارد، الدخول عند رجعة للمستوى`, RULES.migrationRetest);
 
   const fz = l.forensics;
   if (fz && !fz.error && !fz.tooMany && !fz.running) {
@@ -543,21 +560,44 @@ export function scoreLaunch(l, { now, minScore = 70 } = {}) {
   return { score, verdict, flags, stage, progress };
 }
 
-// What is known against the safety rules: true passed, false failed, null not checked yet.
+// Words for why a safety item is unknown.
+export const CHECK_WHY_AR = {
+  pending: 'لسا ما انفحص',
+  failed: 'ما قدرنا نفحصه',
+  partial: 'الفحص ناقص',
+  unseen: 'ما شفنا إطلاقها',
+  nodev: 'المطوّر مش معروف',
+};
+
+// Why an item that needs the on-chain check is unknown: the check has not run,
+// it failed, it read only part of the first blocks, or the developer is unknown.
+function unknownWhy(l, { dev = false, partial = false } = {}) {
+  const raw = l.forensics;
+  if (!raw || raw.running) return 'pending';
+  if (raw.error || raw.tooMany) return 'failed';
+  if (dev && !(raw.dev || l.creator)) return 'nodev';
+  if (partial && raw.partial) return 'partial';
+  return 'failed';
+}
+
+// What is known against the safety rules: true passed, false failed, null
+// unknown, with the reason (a CHECK_WHY_AR key) in `why`.
 export function checklist(l) {
   const fz = l.forensics && !l.forensics.error && !l.forensics.tooMany && !l.forensics.running ? l.forensics : null;
   const m = l.meta;
   const hasLinks = Boolean(m?.twitter || m?.telegram || m?.website || l.market?.links?.length);
   const dev = devBuyPct(l);
+  const item = (ok, text, why) => (ok === null ? { ok, text, why } : { ok, text });
+  const sold = fz?.devSold;
   return [
-    { ok: l.metaStatus === 'ok' || l.market?.links?.length ? hasLinks : null, text: 'عنده تويتر أو تيليجرام أو موقع' },
-    { ok: Number.isFinite(dev) ? dev <= 5 : fz && Number.isFinite(fz.devBoughtPct) ? fz.devBoughtPct <= 5 : null, text: 'المطوّر اشترى 5% أو أقل' },
-    { ok: fz && fz.devSold !== null ? !fz.devSold : null, text: 'المطوّر ما باع' },
-    { ok: l.seen === 'created' ? l.creatorCount < 3 : null, text: 'ما شفنا من نفس المطوّر 3 إطلاقات اليوم' },
-    { ok: l.seen === 'created' ? !(l.cloneCount >= 1) : null, text: 'ما شفنا نفس الاسم انطلق اليوم' },
-    { ok: fz ? (fz.bundlePct >= 10 ? false : fz.partial ? null : true) : null, text: 'المحافظ المجمّعة أقل من 10%' },
-    { ok: fz ? (fz.sniperPct > 15 ? false : fz.partial ? null : true) : null, text: 'القنّاصون 15% أو أقل' },
-    { ok: fz && Number.isFinite(fz.top10Pct) ? fz.top10Pct < 30 : null, text: 'أعلى 10 حاملين أقل من 30%' },
+    item(l.metaStatus === 'ok' || l.market?.links?.length ? hasLinks : null, 'عنده تويتر أو تيليجرام أو موقع', l.metaStatus === 'pending' ? 'pending' : 'failed'),
+    item(Number.isFinite(dev) ? dev <= 5 : fz && Number.isFinite(fz.devBoughtPct) ? fz.devBoughtPct <= 5 : null, 'المطوّر اشترى 5% أو أقل', unknownWhy(l, { dev: true, partial: true })),
+    item(sold === true || sold === false ? !sold : null, 'المطوّر ما باع', unknownWhy(l, { dev: true, partial: true })),
+    item(l.seen === 'created' ? l.creatorCount < 3 : null, 'ما شفنا من نفس المطوّر 3 إطلاقات اليوم', 'unseen'),
+    item(l.seen === 'created' ? !(l.cloneCount >= 1) : null, 'ما شفنا نفس الاسم انطلق اليوم', 'unseen'),
+    item(fz ? (fz.bundlePct >= 10 ? false : fz.partial ? null : true) : null, 'المحافظ المجمّعة أقل من 10%', unknownWhy(l, { partial: true })),
+    item(fz ? (fz.sniperPct > 15 ? false : fz.partial ? null : true) : null, 'القنّاصون 15% أو أقل', unknownWhy(l, { partial: true })),
+    item(fz && Number.isFinite(fz.top10Pct) ? fz.top10Pct < 30 : null, 'أعلى 10 حاملين أقل من 30%', unknownWhy(l)),
   ];
 }
 
@@ -593,7 +633,17 @@ export function launchPlan(l, s = {}, now = 0, price = NaN) {
     { text: 'وقف الخسارة −30% من سعر دخولك (الشائع بين −15% و−30%)' },
   ];
   if (stage !== 'migrated' && stage !== 'stalled') stops.push({ text: 'قرب التخرج (حوالي 90% من المنحنى): بيع جزء قبل ما يبيع القنّاصون', rule: RULES.beforeMigration });
-  const levels = price > 0 ? { entry: price, x2: price * 2, x4: price * 4, stop: price * 0.7 } : null;
+  // A graduated coin is bought on the retest of its graduation level, so its
+  // numbers start from that level; anything else starts from the given price.
+  const grad = stage === 'migrated' ? gradPriceUsd(l.market?.solUsd) : NaN;
+  let levels = null;
+  if (grad > 0) {
+    const above = price > 0 ? price / grad : NaN;
+    levels = { anchor: 'graduation', entry: grad, x2: grad * 2, x4: grad * 4, stop: grad * 0.7, price: price > 0 ? price : NaN, above };
+    if (above >= GRAD_ZONE) entry.push({ text: `السعر هلق ${above.toFixed(1)}x فوق مستوى التخرج: لا تطارد، استنى الرجعة`, rule: RULES.migrationRetest });
+    else if (above >= 0.9) entry.push({ text: 'السعر قريب من مستوى التخرج هلق: استنى يرتد عنه ويثبت قبل ما تدخل' });
+    else if (above > 0) entry.push({ text: 'السعر تحت مستوى التخرج: الدعم انكسر، لا تدخل إلا إذا رجع فوقه' });
+  } else if (price > 0) levels = { anchor: 'price', entry: price, x2: price * 2, x4: price * 4, stop: price * 0.7 };
   return { stage, perTrade, size, entry, exits, stops, levels };
 }
 
