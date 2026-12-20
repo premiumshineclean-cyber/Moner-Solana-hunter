@@ -16,6 +16,9 @@ import * as more from './views/more.js';
 import * as tools from './views/tools.js';
 import * as positions from './views/positions.js';
 import * as paper from './views/paper.js';
+import * as radarView from './views/radar.js';
+import * as launch from './views/launch.js';
+import { syncRadar } from './radarRuntime.js';
 
 const view = (render, extra = {}) => ({ render, ...extra });
 const ROUTES = [
@@ -33,6 +36,9 @@ const ROUTES = [
   { re: /^#\/journal$/, tab: 'more', mod: view(tools.renderJournal, { actions: tools.actions, changes: tools.changes }), name: 'journal' },
   { re: /^#\/positions$/, tab: 'more', mod: positions, name: 'positions' },
   { re: /^#\/paper$/, tab: 'more', mod: paper, name: 'paper' },
+  { re: /^#\/radar$/, tab: 'radar', mod: radarView, name: 'radar' },
+  { re: /^#\/radar\/setup$/, tab: 'radar', mod: view(radarView.renderSetup, { changes: radarView.setupChanges }), name: 'radar-setup' },
+  { re: /^#\/launch\/([^/]+)$/, tab: 'radar', mod: launch, name: 'launch', params: (m) => ({ mint: decodeURIComponent(m[1]) }) },
   { re: /^#\/calc$/, tab: 'more', mod: view(tools.renderCalc, { inputs: tools.inputs, changes: { ...more.changes, ...tools.changes } }), name: 'calc' },
 ];
 
@@ -119,8 +125,15 @@ function updateLive() {
 }
 
 subscribe((patch) => {
-  updateLive();
   const keys = Object.keys(patch);
+  if (keys.length === 1 && keys[0] === 'radarAt') {
+    // The radar ticks often: redraw only its own screens, and never under the user's typing.
+    const el = document.activeElement;
+    const typing = el && main.contains(el) && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+    if (['radar', 'launch'].includes(current.name) && !typing) draw(false);
+    return;
+  }
+  updateLive();
   if (keys.length === 1 && keys[0] === 'progress') {
     const el = document.getElementById('progress-text');
     if (el && state.progress) el.textContent = state.progress;
@@ -165,6 +178,7 @@ updateLive();
 loadFng();
 loadPositions();
 startMonitor();
+syncRadar();
 const cachedAt = Math.max(state.perps?.at || 0, state.memes?.at || 0);
 if (cachedAt && Date.now() - cachedAt > 60000) maybeRefresh();
 globalThis.__moner = { state, db };

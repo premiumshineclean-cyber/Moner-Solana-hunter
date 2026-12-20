@@ -93,7 +93,7 @@ export function backtest(ctx, signalFn, opts = {}) {
 export function stats(trades) {
   const n = trades.length;
   if (!n) {
-    return { n: 0, wins: 0, winRate: 0, totalR: 0, expectancyR: 0, profitFactor: 0, maxDrawdownR: 0, avgWinR: 0, avgLossR: 0, avgBars: 0 };
+    return { n: 0, wins: 0, winRate: 0, totalR: 0, expectancyR: 0, profitFactor: 0, maxDrawdownR: 0, avgWinR: 0, avgLossR: 0, avgBars: 0, sdR: 0, tStat: 0 };
   }
   let wins = 0;
   let grossWin = 0;
@@ -109,12 +109,21 @@ export function stats(trades) {
     if (peak - equity > maxDd) maxDd = peak - equity;
     bars += t.bars || 0;
   }
+  const mean = equity / n;
+  let ss = 0;
+  for (const t of trades) ss += (t.R - mean) ** 2;
+  const sdR = n > 1 ? Math.sqrt(ss / (n - 1)) : 0;
+  // How many standard errors the average trade sits above zero: about 2 or
+  // more is hard to get by luck, under 1 is noise.
+  const tStat = n > 1 ? (sdR > 0 ? mean / (sdR / Math.sqrt(n)) : Math.sign(mean) * 99) : 0;
   return {
     n,
     wins,
     winRate: (wins / n) * 100,
     totalR: equity,
-    expectancyR: equity / n,
+    expectancyR: mean,
+    sdR,
+    tStat,
     profitFactor: grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? Infinity : 0,
     maxDrawdownR: maxDd,
     avgWinR: wins ? grossWin / wins : 0,
@@ -123,8 +132,8 @@ export function stats(trades) {
   };
 }
 
-// strong: enough trades, solid edge over the whole test and still positive recently.
-// medium: positive edge but thin or less convincing. weak: no edge, or too few trades.
+export const statsR = (rs) => stats((rs || []).map((R) => ({ R })));
+
 // Walk-forward folds: the bars from `from` to `to` split into k equal stretches,
 // with the stats of the trades that entered in each.
 export function folds(trades, from, to, k = 4) {
@@ -146,18 +155,30 @@ export function consistency(trades, from, to, k = 4) {
   return { folds: fs, positive, covered: withTrades.length, verdict };
 }
 
-function baseQuality({ all, oos }) {
-  if (!all || all.n < 5 || !(all.expectancyR > 0)) return 'weak';
-  if (all.n >= 12 && all.expectancyR >= 0.15 && all.profitFactor >= 1.3 && oos && oos.n >= 3 && oos.expectancyR > 0) {
-    return 'strong';
-  }
-  return all.profitFactor >= 1.1 ? 'medium' : 'weak';
+// How much evidence a grade needs. A market's own history decides first; a
+// strategy that is proven across all scanned markets (`pooled`) can lift a
+// market with a short record to medium, and one that loses across markets
+// keeps a market from strong.
+export const GRADE = { minTrades: 10, solidTrades: 30, recentTrades: 8, pooledTrades: 100 };
+
+function baseQuality({ all, oos, pooled = null }) {
+  if (!all || all.n < GRADE.minTrades || !(all.expectancyR > 0) || !(all.profitFactor >= 1.1)) return 'weak';
+  const pooledEnough = Boolean(pooled && pooled.n >= GRADE.pooledTrades);
+  const pooledGood = pooledEnough && pooled.expectancyR >= 0.05 && pooled.tStat >= 2;
+  const pooledBad = pooledEnough && !(pooled.expectancyR > 0);
+  const solid = all.n >= GRADE.solidTrades;
+  const strongLocal = solid && all.expectancyR >= 0.15 && all.profitFactor >= 1.3 && all.tStat >= 2
+    && oos && oos.n >= GRADE.recentTrades && oos.expectancyR > 0;
+  if (strongLocal) return pooledBad ? 'medium' : 'strong';
+  if (solid && all.tStat >= 1 && !pooledBad) return 'medium';
+  if (pooledGood) return 'medium';
+  return 'weak';
 }
 
 // An edge that lives in one stretch of history is more often luck than skill,
 // so a patchy record costs one grade.
-export function classifyQuality({ all, oos, consistency: c = null }) {
-  const q = baseQuality({ all, oos });
+export function classifyQuality({ all, oos, consistency: c = null, pooled = null }) {
+  const q = baseQuality({ all, oos, pooled });
   if (c && q === 'strong' && c.verdict === 'patchy') return 'medium';
   if (c && q === 'medium' && c.covered >= 3 && c.positive <= 1) return 'weak';
   return q;
@@ -171,7 +192,10 @@ export function evaluateStrategy(ctx, strategy, opts = {}) {
   const oos = stats(trades.filter((t) => t.entryIndex >= split));
   const c = consistency(trades, o.startIndex, ctx.n);
   const cons = { verdict: c.verdict, positive: c.positive, covered: c.covered };
-  return { id: strategy.id, all, oos, consistency: cons, quality: classifyQuality({ all, oos, consistency: cons }), trades, open, split };
+  return {
+    id: strategy.id, all, oos, consistency: cons, quality: classifyQuality({ all, oos, consistency: cons }), trades, open, split,
+    meta: { start: o.startIndex, end: ctx.n, split },
+  };
 }
 
 export function equityCurve(trades) {

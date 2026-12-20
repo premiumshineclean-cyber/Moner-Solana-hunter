@@ -10,7 +10,8 @@
   "perps": {
     "tf": "1h",
     "top": 20,
-    "bars": 1000,
+    "bars": 5000,
+    "maxOpenRiskPct": 3,
     "accountUsd": 1000,
     "riskPct": 1,
     "levCap": 20

@@ -36,6 +36,7 @@ export function renderSettings() {
       ${num('memeAllocPct', 'ميزانية الميم % من المحفظة', { min: 1, max: 50, step: 1 })}
       ${num('memePerTradePct', 'صفقة الميم % من ميزانيتها', { min: 1, max: 100, step: 1 })}
       ${num('dailyLossPct', 'حد الخسارة اليومي % من الحساب', { min: 0, max: 20, step: 0.5 })}
+      ${num('maxOpenRiskPct', 'أقصى مخاطرة مفتوحة معاً % من الحساب', { min: 0.5, max: 20, step: 0.5 })}
     </div>
     <p class="fine">حد الخسارة اليومي يقرأ خسارتك المحققة من سجل Hyperliquid، ولما توصله بصفحة «مراكزي» بيقلك توقف لليوم. 0 بيطفيه.</p>
     <p class="fine">قاعدة صناع المحتوى: الميم 10-20% من المحفظة كحد أقصى، ومال تقدر تخسره كله.</p>

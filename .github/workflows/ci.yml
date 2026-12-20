@@ -22,3 +22,5 @@ jobs:
       - run: npm test
       - name: Monitor dry run on test data
         run: npm run monitor:dry
+      - name: Watcher dry run on test data
+        run: npm run live:dry

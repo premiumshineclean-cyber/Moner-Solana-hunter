@@ -1,8 +1,8 @@
 import { html, copyText, toast } from '../ui/dom.js';
 import * as f from '../ui/format.js';
 import { db, addWatch, addJournal, setSettings } from '../store.js';
-import { perpSettings } from '../state.js';
-import { marketDetail, PHANTOM_FEE_PCT } from '../engines/perps.js';
+import { state, perpSettings, currentPaused } from '../state.js';
+import { marketDetail, evidenceFromScan, PHANTOM_FEE_PCT } from '../engines/perps.js';
 import { STRATEGIES, strategyById, tfLabel } from '../ta/strategies.js';
 import { positionSize, fundingCost } from '../ta/risk.js';
 import { perpChart, equityChart } from '../ui/chart.js';
@@ -21,7 +21,7 @@ const bestStrategy = (d) => Object.values(d.evals).slice().sort((a, b) => b.all.
 async function load(coin) {
   v = { coin, data: null, error: null, loading: true, lev: null, strat: null };
   try {
-    const d = await marketDetail(coin, perpSettings());
+    const d = await marketDetail(coin, perpSettings(), evidenceFromScan(state.perps, currentPaused()));
     if (v.coin !== coin) return;
     v.data = d;
     v.lev = d.plan?.leverage ?? null;
@@ -86,7 +86,7 @@ function planText(d) {
 function backtestTable(d) {
   return html`
     <div class="tbl-wrap"><table class="tbl">
-      <thead><tr><th>الاستراتيجية</th><th>الجودة</th><th>صفقات</th><th>ربح</th><th>متوسط</th><th>عامل الربح</th><th>أقصى تراجع</th><th>آخر 30%</th></tr></thead>
+      <thead><tr><th>الاستراتيجية</th><th>الجودة</th><th>صفقات</th><th>ربح</th><th>متوسط</th><th>عامل الربح</th><th>أقصى تراجع</th><th>آخر 30%</th><th>كل الأسواق</th></tr></thead>
       <tbody>${STRATEGIES.map((st) => {
         const e = d.evals[st.id];
         const a = e.all;
@@ -95,9 +95,11 @@ function backtestTable(d) {
           <td class="num">${a.n ? `${Math.round(a.winRate)}%` : '—'}</td><td class="num">${a.n ? f.r(a.expectancyR) : '—'}</td>
           <td class="num">${a.n ? (Number.isFinite(a.profitFactor) ? a.profitFactor.toFixed(2) : '∞') : '—'}</td>
           <td class="num">${a.n ? `${a.maxDrawdownR.toFixed(1)}R` : '—'}</td><td class="num">${e.oos.n ? f.r(e.oos.expectancyR) : '—'}</td>
+          <td class="num">${e.pooled?.n ? `${f.r(e.pooled.expectancyR)} · ${e.pooled.n}` : '—'}</td>
         </tr>`;
       })}</tbody>
-    </table></div>`;
+    </table></div>
+    <p class="fine">«كل الأسواق»: نفس الاستراتيجية على كل الأسواق المفحوصة مع بعض (متوسط الصفقة · عدد الصفقات). عيّنة أكبر بكثير من سوق واحد، فالتقييم يعتمد عليها كمان.${(() => { const cut = STRATEGIES.filter((st) => d.evals[st.id]?.btcFiltered).map((st) => st.name); return cut.length ? ` صفقات عكس اتجاه البيتكوين مستبعدة من: ${cut.join('، ')}، لأنها خسرت تاريخياً.` : ''; })()}</p>`;
 }
 
 function tradesTable(d) {
@@ -133,7 +135,7 @@ function robustPanel(d) {
   return html`
     <h3>هل النتيجة ثابتة؟</h3>
     <div class="folds">${r.folds.map((x, k) => html`<div class="${x.n ? (x.expectancyR > 0 ? 'pos' : 'neg') : ''}"><span class="fine">الربع ${k + 1}</span><b class="num">${x.n ? f.r(x.expectancyR) : '—'}</b><span class="fine">${x.n ? f.count(x.n, f.TRADES) : "بلا صفقات"}</span></div>`)}</div>
-    <p class="fine">قسمنا التاريخ المختبر لأربع فترات متساوية. ${VERDICT_AR[r.verdict]}${classifyQuality({ all: e.all, oos: e.oos }) !== e.quality ? ' لهيك التطبيق نزّل تقييمها درجة.' : ''}</p>
+    <p class="fine">قسمنا التاريخ المختبر لأربع فترات متساوية. ${VERDICT_AR[r.verdict]}${classifyQuality({ all: e.all, oos: e.oos, pooled: e.pooled }) !== e.quality ? ' لهيك التطبيق نزّل تقييمها درجة.' : ''}</p>
     ${mc ? html`<dl class="kv panel">
       <dt>المحاكاة</dt><dd>${mc.runs} ترتيب عشوائي لنفس الـ${f.count(mc.n, f.TRADES)}، بمخاطرة ${mc.riskPct}% من الرصيد للصفقة</dd>
       <dt>أقصى تراجع: عادةً / بأسوأ 5%</dt><dd class="num">${mc.maxDdPct.p50.toFixed(1)}% / ${mc.maxDdPct.p95.toFixed(1)}%</dd>

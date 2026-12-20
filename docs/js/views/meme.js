@@ -2,18 +2,19 @@ import { html, copyText, toast, safeUrl, extLink } from '../ui/dom.js';
 import * as f from '../ui/format.js';
 import { db, addWatch, addJournal, setManual } from '../store.js';
 import { memeSettings } from '../state.js';
-import { analyzeToken } from '../engines/memes.js';
+import { analyzeToken, applyOnchain } from '../engines/memes.js';
 import { screenAr, FIELD_AR, REQUIRED } from '../engines/memeSafety.js';
 import { memeChart } from '../ui/chart.js';
 import { verdict, progressLine, errorNote, disclaimer } from '../ui/parts.js';
 import { rerender, currentHash } from '../ui/bus.js';
+import { launchForensics } from '../data/chain.js';
 
 let v = { mint: null };
 let charts = [];
 
 const MANUAL_NUM = ['bundled_pct', 'snipers_pct', 'cluster_max_pct', 'insiders_pct', 'dev_prev_rugs', 'dev_launch_count'];
 const MANUAL_BOOL = ['can_sell_tested', 'socials_recycled', 'copied_branding'];
-const SOURCE_AR = { rugcheck: 'RugCheck', dexscreener: 'DexScreener', trench: 'trench.bot', manual: 'إدخالك' };
+const SOURCE_AR = { rugcheck: 'RugCheck', dexscreener: 'DexScreener', trench: 'trench.bot', manual: 'إدخالك', onchain: 'فحص السلسلة' };
 
 async function load(mint) {
   v = { mint, data: null, error: null, loading: true };
@@ -34,8 +35,7 @@ function rescreen() {
   const base = {};
   for (const [k, val] of Object.entries(d.input)) if (d.sources[k] !== 'manual') base[k] = val;
   const manual = db.manual[d.mint] || {};
-  const input = { ...base };
-  const sources = { ...Object.fromEntries(Object.keys(base).map((k) => [k, d.sources[k]])) };
+  const { input, sources } = applyOnchain(base, Object.fromEntries(Object.keys(base).map((k) => [k, d.sources[k]])), d.onchain);
   for (const [k, val] of Object.entries(manual)) {
     if (val === '' || val === null || val === undefined) continue;
     input[k] = val;
@@ -56,6 +56,7 @@ function manualForm(d) {
   return html`
     <form class="panel" data-submit="manual-screen" autocomplete="off">
       <h3>أكمل الفحص بنفسك</h3>
+      <p class="fine">عملة جديدة؟ <button type="button" class="btn small" data-act="meme-onchain" ${v.onchainBusy ? 'disabled' : ''}>${v.onchainBusy ? 'عم يقرأ السلسلة…' : 'املأ البنادل والقنّاصين من السلسلة'}</button> بيقرأ أول بلوكات العملة (إذا عملياتها أقل من 3000).</p>
       <p class="fine">هذه المعلومات لا تعطيها المصادر المجانية بشكل موثوق. خذها من ${extLink(`https://app.bubblemaps.io/sol/token/${d.mint}`, 'Bubblemaps')} أو ${extLink(`https://gmgn.ai/sol/token/${d.mint}`, 'GMGN')} ثم أدخلها هنا. اترك الحقل فارغاً إن لم تعرف.</p>
       <div class="grid2">
         ${nums.map((k) => html`<div class="field"><label for="m-${k}">${FIELD_AR[k]}</label><input id="m-${k}" name="${k}" type="number" inputmode="decimal" step="any" min="0" value="${m[k] ?? ''}"></div>`)}
@@ -209,6 +210,27 @@ export const submits = {
 };
 
 export const actions = {
+  'meme-onchain': async () => {
+    const d = v.data;
+    if (!d || v.onchainBusy) return;
+    v.onchainBusy = true;
+    rerender();
+    try {
+      const r = await launchForensics(d.mint, { rpcUrl: db.settings.rpcUrl });
+      if (r.tooMany) toast(`العملة فيها أكثر من ${r.txCount} عملية: قديمة كثير لهالفحص`, 'warn');
+      else if (r.error) toast(r.error, 'err');
+      else {
+        d.onchain = { bundled_pct: Math.round(r.bundlePct * 10) / 10, snipers_pct: Math.round(r.sniperPct * 10) / 10 };
+        rescreen();
+        toast(`بنادل ${d.onchain.bundled_pct}% وقنّاصين ${d.onchain.snipers_pct}%${r.partial ? ' (على الأقل)' : ''}`, 'ok');
+      }
+    } catch (e) {
+      toast(e.message || 'تعذّر فحص السلسلة', 'err');
+    } finally {
+      v.onchainBusy = false;
+      if (currentHash() === `#/meme/${encodeURIComponent(d.mint)}`) rerender();
+    }
+  },
   'reload-meme': () => { const m = v.mint; v = { mint: null }; location.hash = `#/meme/${encodeURIComponent(m)}`; rerender(); },
   'copy-meme': () => v.data && copyText(planText(v.data)),
   'watch-meme': () => {

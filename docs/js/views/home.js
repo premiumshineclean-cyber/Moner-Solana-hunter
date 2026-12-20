@@ -4,6 +4,16 @@ import { state } from '../state.js';
 import { db } from '../store.js';
 import { perpTicket, memeRow, progressLine, disclaimer, trendWord } from '../ui/parts.js';
 import { tfLabel } from '../ta/strategies.js';
+import { radar } from '../radarRuntime.js';
+
+function radarCard() {
+  if (!db.settings.radarLive) return '';
+  const n = radar.count('promising');
+  return html`<a class="radar-card" href="#/radar">
+    <b>رادار الإطلاقات</b>
+    <span>${n ? `${n} إطلاق واعد الآن` : 'ما في إطلاق واعد هلق'} · <span class="num">${radar.hourCount()}</span> عملة جديدة بآخر ساعة</span>
+  </a>`;
+}
 
 const FNG_AR = { 'Extreme Fear': 'خوف شديد', Fear: 'خوف', Neutral: 'محايد', Greed: 'طمع', 'Extreme Greed': 'طمع شديد' };
 
@@ -43,6 +53,7 @@ export function render() {
         ${db.settings.monitorOn ? html`<span>المراقبة شغّالة</span>` : ''}
       </div>`}
     ${busy ? progressLine(state.progress) : ''}
+    ${radarCard()}
 
     ${pos.length ? html`
       <h2>مراكزك المفتوحة</h2>

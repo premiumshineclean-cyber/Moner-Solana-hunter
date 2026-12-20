@@ -41,7 +41,7 @@ def main():
     httpd = serve()
     base = f"http://127.0.0.1:{httpd.server_address[1]}/"
     mock = (ROOT / "tests" / "mock-api.js").read_text()
-    init = mock + "\nwindow.fetch = createMockFetch();\n"
+    init = mock + "\nwindow.fetch = createMockFetch();\nwindow.WebSocket = MockWebSocket;\n"
     errors = []
     checks = []
 
@@ -150,6 +150,9 @@ def main():
         page.click("text=أعد الفحص بهذه القيم")
         page.wait_for_timeout(200)
         check("manual entry adds a warning", "القنّاصون" in page.inner_text("main"))
+        page.click("text=املأ البنادل والقنّاصين من السلسلة")
+        page.wait_for_timeout(600)
+        check("on-chain check answers", "ما لقينا عمليات" in page.inner_text("body"))
         page.click("text=راقب العملة")
 
         page.goto(base + "#/memes")
@@ -192,7 +195,37 @@ def main():
         check("signals logged as paper trades", paper_n >= 2)
         page.click("[data-act=paper-advance]")
         page.wait_for_timeout(500)
+        check("strategy board with overrides", page.locator("[data-act=strat-ov]").count() >= 3)
         shot("13-paper")
+
+        page.goto(base + "#/radar")
+        page.wait_for_selector("h1:has-text('رادار الإطلاقات')")
+        page.wait_for_selector(".launch-row", timeout=20000)
+        page.click("[data-act=radar-filter][data-v=all]")
+        page.wait_for_timeout(1500)
+        check("radar lists the streamed launches", page.locator(".launch-row").count() >= 6)
+        main_text = page.inner_text("main")
+        check("serial launcher flagged", "متسلسل" in main_text)
+        check("radar news from DexScreener", page.locator(".news-row").count() >= 1)
+        shot("14-radar")
+        good = page.evaluate("() => MOCK_LAUNCHES[0].mint")
+        page.goto(base + "#/launch/" + good)
+        page.wait_for_selector("h2:has-text('الخطة')", timeout=20000)
+        page.wait_for_selector(".checklist li.ok", timeout=20000)
+        main_text = page.inner_text("main")
+        check("launch plan cites the rules", "×4 فيديو" in main_text)
+        check("on-chain check shown", "بلوك الإنشاء" in main_text)
+        shot("15-launch")
+        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        shot("16-launch-plan")
+        page.goto(base + "#/radar/setup")
+        page.wait_for_selector("h1:has-text('قائمتي')")
+        page.fill("#r-kw", "mockcat\nai agent")
+        page.dispatch_event("#r-kw", "change")
+        page.wait_for_timeout(300)
+        kws = page.evaluate("() => JSON.parse(localStorage.getItem('moner:v1')).settings.radarKeywords")
+        check("radar keywords saved", kws == ["mockcat", "ai agent"])
+        shot("17-radar-setup")
 
         for route, title in [
             ("#/journal", "دفتر الصفقات"),

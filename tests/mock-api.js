@@ -195,6 +195,135 @@
     return null;
   }
 
+  // --- launch radar: PumpPortal stream, IPFS metadata, launch pairs, Solana RPC ---
+  const lm = (p) => `${`${p}${'1'.repeat(40)}`.slice(0, 40)}pump`;
+  const la = (p) => `${p}${'1'.repeat(44)}`.slice(0, 44);
+  const LAUNCHES = [
+    { key: 'good', mint: lm('GdCat'), dev: la('DevGd'), curve: la('CrvGd'), name: 'Good Cat', symbol: 'GCAT', devBuy: 30e6, bundle: [15e6, 10e6], sniper: 20e6, meta: { description: 'A cat with a plan', twitter: 'https://x.com/goodcat', telegram: 'https://t.me/goodcat', website: 'https://goodcat.example' } },
+    { key: 'ser1', mint: lm('Ser1A'), dev: la('DevSr'), curve: la('CrvSa'), name: 'Pepe Moon', symbol: 'PMOON', devBuy: 10e6, bundle: [80e6, 60e6], sniper: 50e6, meta: {} },
+    { key: 'ser2', mint: lm('Ser2B'), dev: la('DevSr'), curve: la('CrvSb'), name: 'Doge Sun', symbol: 'DSUN', devBuy: 10e6, bundle: [80e6, 60e6], sniper: 50e6, meta: {} },
+    { key: 'ser3', mint: lm('Ser3C'), dev: la('DevSr'), curve: la('CrvSc'), name: 'Shib Star', symbol: 'SSTAR', devBuy: 10e6, bundle: [80e6, 60e6], sniper: 50e6, meta: {} },
+    { key: 'bigdev', mint: lm('BigDv'), dev: la('DevBg'), curve: la('CrvBg'), name: 'Whale Dev', symbol: 'WDEV', devBuy: 250e6, bundle: [], sniper: 0, meta: { twitter: 'https://x.com/someone/status/123' } },
+    { key: 'clone', mint: lm('GdCt2'), dev: la('DevC2'), curve: la('CrvC2'), name: 'Good Cat', symbol: 'GCAT', devBuy: 20e6, bundle: [5e6], sniper: 5e6, meta: {} },
+    { key: 'kw', mint: lm('MckKw'), dev: la('DevKw'), curve: la('CrvKw'), name: 'Mock Kitty', symbol: 'MOCKCAT', devBuy: 15e6, bundle: [5e6], sniper: 5e6, sold: true, meta: { description: 'mock kitty to the moon', telegram: 'https://t.me/mockkitty' } },
+  ];
+  const LAUNCH = Object.fromEntries(LAUNCHES.map((x) => [x.mint, x]));
+  const LAUNCH_BY_KEY = Object.fromEntries(LAUNCHES.map((x) => [x.key, x]));
+  const WALLET = la('Wa1Smart');
+  let walletCalls = 0;
+
+  function createEvent(x) {
+    const left = 1_073_000_000 - x.devBuy;
+    const vSol = (30 * 1_073_000_000) / left;
+    return { signature: `${x.key}-create`, mint: x.mint, traderPublicKey: x.dev, txType: 'create', initialBuy: x.devBuy, solAmount: +(vSol - 30).toFixed(4), bondingCurveKey: x.curve, vTokensInBondingCurve: left, vSolInBondingCurve: +vSol.toFixed(4), marketCapSol: +((vSol / left) * 1e9).toFixed(4), name: x.name, symbol: x.symbol, uri: `https://ipfs.mock/ipfs/${x.key}`, pool: 'pump' };
+  }
+  const MIGRATION = { signature: 'good-migrate', mint: LAUNCHES[0].mint, txType: 'migrate', pool: 'pump-amm' };
+
+  // Stands in for PumpPortal's WebSocket: after the subscriptions it sends every
+  // mock launch once, then one migration, then stays quiet.
+  class MockWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.sent = [];
+      MockWebSocket.instances.push(this);
+      setTimeout(() => {
+        if (this.readyState !== 0) return;
+        this.readyState = 1;
+        if (this.onopen) this.onopen({});
+      }, 5);
+    }
+
+    send(data) {
+      this.sent.push(data);
+      let m;
+      try { m = JSON.parse(data); } catch { return; }
+      if (m.method === 'subscribeNewToken') {
+        this.emit({ message: 'Successfully subscribed to token creation events.' }, 5);
+        LAUNCHES.forEach((x, i) => this.emit(createEvent(x), 20 + i * 15));
+      }
+      if (m.method === 'subscribeMigration') {
+        this.emit({ message: 'Successfully subscribed to migration events.' }, 6);
+        this.emit(MIGRATION, 400);
+      }
+    }
+
+    emit(obj, ms) {
+      setTimeout(() => { if (this.readyState === 1 && this.onmessage) this.onmessage({ data: JSON.stringify(obj) }); }, ms);
+    }
+
+    close() {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      setTimeout(() => { if (this.onclose) this.onclose({ code: 1000 }); }, 0);
+    }
+  }
+  MockWebSocket.instances = [];
+
+  function launchPair(x, now) {
+    return {
+      chainId: 'solana', dexId: 'pumpfun', url: `https://dexscreener.com/solana/${x.mint}`, pairAddress: `${x.mint.slice(0, 30)}Pair`,
+      baseToken: { address: x.mint, name: x.name, symbol: x.symbol }, quoteToken: { symbol: 'SOL' },
+      priceUsd: '0.00004', priceNative: '0.0000002',
+      txns: { m5: { buys: 60, sells: 25 }, h1: { buys: 300, sells: 140 } }, volume: { m5: 9000, h1: 40000 },
+      priceChange: { m5: 35, h1: 120 }, liquidity: { usd: 12000 }, marketCap: 40000, fdv: 40000, pairCreatedAt: now - 5 * 60_000,
+    };
+  }
+
+  const tokenBal = (mint, owner, amount) => ({ mint, owner, uiTokenAmount: { amount: String(Math.round(amount * 1e6)), decimals: 6, uiAmount: amount, uiAmountString: String(amount) } });
+  const payerOf = (k) => ({ transaction: { message: { accountKeys: [{ pubkey: k, signer: true, writable: true }] } } });
+  const holderOwner = (x, tag) => (tag === 'Curve' ? x.curve : tag === 'Dev' ? x.dev : tag === 'Snp' ? la(`Snp${x.key}`) : la(`Bnd${tag}${x.key}`));
+
+  function launchSigs(x) {
+    const s = (sfx, slot) => ({ signature: `${x.key}-${sfx}`, slot, err: null, blockTime: 1_700_000_000 + slot });
+    return [s('n2', 1009), s('n1', 1008), ...(x.sniper ? [s('s1', 1002)] : []), ...x.bundle.map((_, i) => s(`b${i}`, 1000)).reverse(), s('create', 1000)];
+  }
+
+  function launchTx(sig) {
+    if (/^walsig\d+$/.test(sig)) {
+      const good = LAUNCHES[0].mint;
+      return { ...payerOf(WALLET), meta: { err: null, preTokenBalances: [tokenBal('So11111111111111111111111111111111111111112', WALLET, 2)], postTokenBalances: [tokenBal('So11111111111111111111111111111111111111112', WALLET, 1.5), tokenBal(good, WALLET, 5e6)] } };
+    }
+    const [key, sfx] = sig.split('-');
+    const x = LAUNCH_BY_KEY[key];
+    if (!x) return null;
+    if (sfx === 'create') return { ...payerOf(x.dev), meta: { err: null, preTokenBalances: [], postTokenBalances: [tokenBal(x.mint, x.curve, 1e9 - x.devBuy), tokenBal(x.mint, x.dev, x.devBuy)] } };
+    const buyer = (owner, amount) => ({ ...payerOf(owner), meta: { err: null, preTokenBalances: [tokenBal(x.mint, x.curve, 5e8)], postTokenBalances: [tokenBal(x.mint, x.curve, 5e8 - amount), tokenBal(x.mint, owner, amount)] } });
+    if (sfx[0] === 'b') return buyer(holderOwner(x, `B${sfx.slice(1)}`), x.bundle[Number(sfx.slice(1))]);
+    if (sfx === 's1') return buyer(holderOwner(x, 'Snp'), x.sniper);
+    return buyer(la(`Byr${sfx}${key}`), 1e6);
+  }
+
+  function launchHolders(x) {
+    const rows = [['Curve', 1e9 - x.devBuy - x.bundle.reduce((a, b) => a + b, 0) - x.sniper], ['Dev', x.sold ? 0 : x.devBuy], ...x.bundle.map((a, i) => [`B${i}`, a]), ['Snp', x.sniper]];
+    return rows.filter(([, a]) => a > 0).sort((a, b) => b[1] - a[1]).map(([tag, a]) => ({ address: `${x.key}${tag}Ata`, amount: String(a * 1e6), decimals: 6, uiAmount: a, uiAmountString: String(a) }));
+  }
+
+  function rpc(body) {
+    const ok = (result) => ({ jsonrpc: '2.0', id: body.id, result });
+    const [a0, a1] = body.params || [];
+    switch (body.method) {
+      case 'getSignaturesForAddress': {
+        if (LAUNCH[a0]) return ok(launchSigs(LAUNCH[a0]));
+        if (a0 === WALLET) {
+          walletCalls += 1;
+          const out = [];
+          for (let k = walletCalls; k >= Math.max(1, walletCalls - 3); k--) out.push({ signature: `walsig${k}`, slot: 3000 + k, err: null, blockTime: 1_700_000_000 + k });
+          return ok(out);
+        }
+        return ok([]);
+      }
+      case 'getTransaction': return ok(launchTx(a0));
+      case 'getTokenSupply': return ok({ context: { slot: 1 }, value: { amount: '1000000000000000', decimals: 6, uiAmount: 1e9, uiAmountString: '1000000000' } });
+      case 'getTokenLargestAccounts': return ok({ value: LAUNCH[a0] ? launchHolders(LAUNCH[a0]) : [] });
+      case 'getMultipleAccounts': return ok({ value: (a0 || []).map((addr) => {
+        const x = LAUNCHES.find((l) => addr.startsWith(l.key));
+        return x ? { data: { parsed: { info: { owner: holderOwner(x, addr.slice(x.key.length, -3)) } } } } : null;
+      }) });
+      default: return undefined;
+    }
+  }
+
   function route(u, body, now) {
     const h = u.hostname;
     const p = u.pathname;
@@ -208,7 +337,7 @@
       if (p === '/metas/trending/v1') return [{ name: 'AI', slug: 'ai', marketCap: 1e8, volume: 5e6, tokenCount: 30, marketCapChange: { h24: 12 } }];
       if (p.startsWith('/tokens/v1/solana/')) {
         const want = p.split('/').pop().split(',');
-        return pairs(now).filter((x) => want.includes(x.baseToken.address));
+        return [...pairs(now).filter((x) => want.includes(x.baseToken.address)), ...want.filter((m) => LAUNCH[m]).map((m) => launchPair(LAUNCH[m], now))];
       }
       if (p === '/latest/dex/search') return { pairs: pairs(now) };
     }
@@ -228,7 +357,18 @@
     }
     if (h === 'api.alternative.me') return { data: [{ value: '62', value_classification: 'Greed', timestamp: String(Math.floor(now / 1000)) }] };
     if (h === 'trench.bot') return { total_bundles: 3, total_holding_percentage: 4.1, creator_analysis: { holding_percentage: 3, history: { total_coins_created: 2, rug_count: 0 } } };
+    if (h === 'ipfs.mock') {
+      const x = LAUNCH_BY_KEY[p.split('/').pop()];
+      return x ? { name: x.name, symbol: x.symbol, image: 'https://ipfs.mock/img.png', ...x.meta } : undefined;
+    }
+    if (body && body.jsonrpc && body.params?.[1]?.mint && LAUNCH[body.params[1].mint] && body.method === 'getTokenAccountsByOwner') {
+      const x = LAUNCH[body.params[1].mint];
+      const amt = x.sold ? 0 : x.devBuy;
+      return { jsonrpc: '2.0', id: body.id, result: { value: amt ? [{ account: { data: { parsed: { info: { mint: x.mint, owner: body.params[0], tokenAmount: tokenBal(x.mint, body.params[0], amt).uiTokenAmount } } } } }] : [] } };
+    }
     if (body && body.jsonrpc) {
+      const r = rpc(body);
+      if (r !== undefined) return r;
       if (body.method === 'getBalance') return { jsonrpc: '2.0', id: 1, result: { value: 1.5e9 } };
       if (body.method === 'getTokenAccountsByOwner') return { jsonrpc: '2.0', id: 1, result: { value: body.params[1].programId === SPL ? [{ account: { data: { parsed: { info: { mint: M.pass, tokenAmount: { uiAmount: 12345 } } } } } }] : [] } };
     }
@@ -236,6 +376,9 @@
   }
 
   root.MOCK_MINTS = M;
+  root.MOCK_LAUNCHES = LAUNCHES;
+  root.MOCK_WALLET = WALLET;
+  root.MockWebSocket = MockWebSocket;
   root.createMockFetch = function createMockFetch({ failHosts = [], now = () => Date.now() } = {}) {
     return async function mockFetch(url, init = {}) {
       const u = new URL(typeof url === 'string' ? url : url.url);

@@ -20,6 +20,9 @@ import { fileURLToPath } from 'node:url';
 import { scanPerps } from '../docs/js/engines/perps.js';
 import { scanMemes } from '../docs/js/engines/memes.js';
 import { setFetch, relaxLimits } from '../docs/js/data/http.js';
+import { setCandleBackend } from '../docs/js/data/candleStore.js';
+import { strategyBoard, pausedIds } from '../docs/js/engines/scoreboard.js';
+import { fileBackend } from './candleFiles.mjs';
 import { account, openOrders, mids, candles, userFills } from '../docs/js/data/hyperliquid.js';
 import { roundTrips } from '../docs/js/engines/positions.js';
 import { advanceTrades } from '../docs/js/engines/paper.js';
@@ -73,6 +76,8 @@ export function perpMessage(r, url) {
     `الأهداف ${p.targets.map(f.price).join(' / ')}`,
     `رافعة آمنة حتى ${p.safeLeverage}× | التصفية على ${Math.round(p.leverage)}×: ${f.price(p.liq)}`,
     `الاختبار: ${f.count(e.all.n, f.TRADES)}، ${Math.round(e.all.winRate)}% ربح، ${f.r(e.all.expectancyR)} للصفقة بعد الرسوم`,
+    e.pooled?.n ? `على كل الأسواق: ${f.count(e.pooled.n, f.TRADES)}، ${f.r(e.pooled.expectancyR)} للصفقة` : '',
+    r.cluster?.members?.length > 1 ? `⚠️ نفس رهان ${r.cluster.members.filter((c) => c !== r.coin).join('، ')}: خذ وحدة بس (الأقوى ${r.cluster.pick}).` : '',
     crowdText(p.side, r.crowd),
     btcAgainst(p.side, r.btc) ? `⚠️ البيتكوين ${r.btc.high === 1 ? 'صاعد' : 'هابط'} على فريم ${tfLabel(r.btc.highTf)}: الصفقة عكس اتجاه السوق الكبير.` : '',
     url ? `${url}#/perp/${encodeURIComponent(r.coin)}` : '',
@@ -136,7 +141,7 @@ async function telegramChatId(token, state) {
   return state.telegramChatId;
 }
 
-async function deliver(text, state) {
+export async function deliver(text, state) {
   let ok = false;
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (token) {
@@ -157,7 +162,7 @@ async function deliver(text, state) {
   return ok;
 }
 
-async function main(argv) {
+export async function main(argv) {
   const args = new Set(argv);
   const dry = args.has('--dry-run');
   const fixtures = args.has('--fixtures');
@@ -171,10 +176,15 @@ async function main(argv) {
   const now = Date.now();
   const url = appUrl();
   const state = fixtures ? { seen: {} } : loadState(stateFile);
+  // Candle history is kept next to the state, so each run fetches only new bars.
+  setCandleBackend(fixtures ? null : fileBackend(resolve(dirname(stateFile), 'candles')));
+  // A strategy whose followed signals lost money after enough trades is paused
+  // here too, unless config.perps.strategyOverride turns it back on.
+  const paused = [...pausedIds(strategyBoard({ paper: state.ledger || [], overrides: config.perps.strategyOverride || {} }))];
   let perps = null;
   let memes = null;
   try {
-    perps = await scanPerps({ settings: config.perps, onProgress: (m) => console.log(m) });
+    perps = await scanPerps({ settings: { ...config.perps, paused }, onProgress: (m) => console.log(m) });
   } catch (e) { console.warn('perps scan failed:', e.message); }
   if (config.memes.enabled) {
     try {

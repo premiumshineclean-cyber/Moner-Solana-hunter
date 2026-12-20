@@ -5,7 +5,8 @@ import { scanPerps } from './engines/perps.js';
 import { scanMemes, MEME_DEFAULTS } from './engines/memes.js';
 import { fearGreed } from './data/solana.js';
 import { account } from './data/hyperliquid.js';
-import { autoTrack, advancePaper } from './paperbook.js';
+import { autoTrack, advancePaper, paperList } from './paperbook.js';
+import { strategyBoard, pausedIds } from './engines/scoreboard.js';
 
 const CACHE = 'moner:cache:v1';
 
@@ -49,8 +50,16 @@ function slimRow(r) {
 
 export function perpSettings() {
   const s = db.settings;
-  return { tf: s.perpTf, top: s.perpTop, bars: s.perpBars, accountUsd: s.accountUsd, riskPct: s.riskPct, levCap: s.levCap };
+  return { tf: s.perpTf, top: s.perpTop, bars: s.perpBars, accountUsd: s.accountUsd, riskPct: s.riskPct, levCap: s.levCap, maxOpenRiskPct: s.maxOpenRiskPct };
 }
+
+// Each strategy's backtest on all markets next to its paper results, and
+// whether its signals are shown (paper losses pause it, the user can override).
+export function strategyStatus() {
+  return strategyBoard({ paper: paperList(), pooled: state.perps?.pooled || null, overrides: db.settings.strategyOverride });
+}
+
+export const currentPaused = () => [...pausedIds(strategyStatus())];
 
 export function memeSettings() {
   const s = db.settings;
@@ -64,7 +73,7 @@ export async function runPerps() {
   set({ perpsBusy: true, perpsError: null });
   try {
     const watch = db.watch.filter((w) => w.kind === 'perp').map((w) => w.coin);
-    const r = await scanPerps({ settings: perpSettings(), watch, onProgress: (progress) => set({ progress }) });
+    const r = await scanPerps({ settings: { ...perpSettings(), paused: currentPaused() }, watch, onProgress: (progress) => set({ progress }) });
     set({ perps: r, perpsBusy: false, progress: '' });
     persist();
     autoTrack(r);

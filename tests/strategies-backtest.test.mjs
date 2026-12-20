@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildContext, STRATEGIES, evaluateAt, activeSignal } from '../docs/js/ta/strategies.js';
-import { backtest, stats, classifyQuality } from '../docs/js/ta/backtest.js';
+import { backtest, stats, statsR, classifyQuality } from '../docs/js/ta/backtest.js';
 import { syntheticCandles, mulberry32 } from './helpers.mjs';
 
 const candles = syntheticCandles(2200, { seed: 11 });
@@ -118,10 +118,12 @@ test('stats and quality classification', () => {
   assert.equal(s.profitFactor, 3);
   assert.equal(s.maxDrawdownR, 1);
   assert.equal(stats([]).n, 0);
-  assert.equal(classifyQuality({ all: { n: 20, expectancyR: 0.4, profitFactor: 1.8 }, oos: { n: 6, expectancyR: 0.3 } }), 'strong');
-  assert.equal(classifyQuality({ all: { n: 20, expectancyR: 0.1, profitFactor: 1.15 }, oos: { n: 6, expectancyR: -0.1 } }), 'medium');
-  assert.equal(classifyQuality({ all: { n: 30, expectancyR: -0.1, profitFactor: 0.8 }, oos: { n: 8, expectancyR: 0.5 } }), 'weak');
-  assert.equal(classifyQuality({ all: { n: 5, expectancyR: 1, profitFactor: 5 }, oos: { n: 1, expectancyR: 1 } }), 'medium');
+  assert.ok(s.tStat > 1 && s.sdR > 0);
+  const rep = (p, k) => Array.from({ length: k }, () => p).flat();
+  assert.equal(classifyQuality({ all: statsR(rep([2, -1], 20)), oos: statsR(rep([2, -1], 5)) }), 'strong');
+  assert.equal(classifyQuality({ all: statsR(rep([1.5, -1], 16)), oos: statsR([-1]) }), 'medium', 'a losing recent stretch stops strong only');
+  assert.equal(classifyQuality({ all: statsR(rep([1, -1.2], 15)), oos: statsR(rep([2, -1], 4)) }), 'weak');
+  assert.equal(classifyQuality({ all: s, oos: statsR([1]) }), 'weak', 'eight trades are not evidence on their own');
 });
 
 test('active signal: recent, still valid, not run away', () => {

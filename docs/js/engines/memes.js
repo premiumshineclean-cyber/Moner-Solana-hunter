@@ -131,6 +131,21 @@ export async function scanMemes({ settings = {}, manual = {}, onProgress = () =>
 }
 
 // Full analysis of one token (detail view, or a pasted contract address).
+// Bundle and sniper shares read from the chain fill fields the other sources
+// left empty and replace an earlier on-chain reading; they never replace another
+// source. The user's own entries are applied after this and still win.
+export function applyOnchain(input, sources, onchain = {}) {
+  const inp = { ...input };
+  const src = { ...sources };
+  for (const [k, val] of Object.entries(onchain || {})) {
+    if (Number.isFinite(val) && (!(k in inp) || src[k] === 'onchain')) {
+      inp[k] = val;
+      src[k] = 'onchain';
+    }
+  }
+  return { input: inp, sources: src };
+}
+
 export async function analyzeToken(mint, { settings = {}, manual } = {}) {
   if (!isMint(mint)) throw new Error('عنوان العقد غير صالح');
   const pairs = await pairsFor([mint.trim()]);

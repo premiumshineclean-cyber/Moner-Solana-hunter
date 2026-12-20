@@ -9,7 +9,8 @@ export const DEFAULT_SETTINGS = {
   levCap: 20,
   perpTf: '1h',
   perpTop: 20,
-  perpBars: 1000,
+  perpBars: 5000,
+  maxOpenRiskPct: 3,
   memeAllocPct: 15,
   memePerTradePct: 10,
   minLiquidity: 10000,
@@ -33,7 +34,38 @@ export const DEFAULT_SETTINGS = {
   liqAlertPct: 2,
   paperAuto: true,
   dailyLossPct: 3,
+  // { [strategyId]: 'on' | 'off' }: the user's choice over the paper-results pause.
+  strategyOverride: {},
+  // Launch radar (pump.fun stream). Lists hold short strings the user typed.
+  radarLive: true,
+  radarAlerts: true,
+  radarMinScore: 70,
+  radarKeywords: [],
+  trackedDevs: [],
+  trackedWallets: [],
+  launchSizePct: 50,
+  settingsVersion: 2,
 };
+
+export const SETTINGS_VERSION = 2;
+const LIST_SETTINGS = ['radarKeywords', 'trackedDevs', 'trackedWallets'];
+
+// Saved settings on top of the defaults, with the shapes checked. Objects and
+// lists are copied so a change never writes into DEFAULT_SETTINGS.
+export function migrateSettings(saved, fromVersion = saved?.settingsVersion) {
+  const s = { ...DEFAULT_SETTINGS, ...(saved && typeof saved === 'object' ? saved : {}) };
+  const v = Number(fromVersion) || 1;
+  // Version 2 tests strategies on 5000 bars (about 7 months on 1h) instead of
+  // 1000: the old default moves up with it. Nothing in the app set another value.
+  if (v < 2 && Number(s.perpBars) === 1000) s.perpBars = 5000;
+  const ov = s.strategyOverride;
+  s.strategyOverride = ov && typeof ov === 'object' && !Array.isArray(ov)
+    ? Object.fromEntries(Object.entries(ov).filter(([, x]) => x === 'on' || x === 'off'))
+    : {};
+  for (const k of LIST_SETTINGS) s[k] = Array.isArray(s[k]) ? s[k].filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()).slice(0, 50) : [];
+  s.settingsVersion = SETTINGS_VERSION;
+  return s;
+}
 
 // A paper trade read back from storage or a backup must have the fields the
 // paper engine works with, or it is dropped.
@@ -46,7 +78,7 @@ function load() {
   try {
     const d = JSON.parse(localStorage.getItem(KEY) || '{}');
     return {
-      settings: { ...DEFAULT_SETTINGS, ...(d.settings || {}) },
+      settings: migrateSettings(d.settings),
       watch: Array.isArray(d.watch) ? d.watch : [],
       journal: Array.isArray(d.journal) ? d.journal : [],
       manual: d.manual && typeof d.manual === 'object' ? d.manual : {},
@@ -55,7 +87,7 @@ function load() {
       paper: Array.isArray(d.paper) ? d.paper.filter(isPaper) : [],
     };
   } catch {
-    return { settings: { ...DEFAULT_SETTINGS }, watch: [], journal: [], manual: {}, seenSignals: {}, posFired: {}, paper: [] };
+    return { settings: migrateSettings(null), watch: [], journal: [], manual: {}, seenSignals: {}, posFired: {}, paper: [] };
   }
 }
 
@@ -135,7 +167,7 @@ export function importData(text) {
     if (Object.hasOwn(DEFAULT_SETTINGS, k) && typeof val === typeof DEFAULT_SETTINGS[k]) settings[k] = val;
   }
   for (const k of PRIVATE_SETTINGS) if (!d.settings[k]) settings[k] = db.settings[k];
-  db.settings = settings;
+  db.settings = migrateSettings(settings, d.settings.settingsVersion);
   db.watch = Array.isArray(d.watch) ? d.watch : [];
   db.journal = Array.isArray(d.journal) ? d.journal : [];
   db.manual = d.manual && typeof d.manual === 'object' ? d.manual : {};

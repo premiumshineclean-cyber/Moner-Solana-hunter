@@ -3,6 +3,8 @@
 import { html, toast } from '../ui/dom.js';
 import * as f from '../ui/format.js';
 import { db, setSettings } from '../store.js';
+import { strategyStatus } from '../state.js';
+import { PAUSE } from '../engines/scoreboard.js';
 import { paperList, advancePaper, clearPaper } from '../paperbook.js';
 import { paperStats, paperVerdict, PAPER } from '../engines/paper.js';
 import { strategyById, tfLabel } from '../ta/strategies.js';
@@ -25,6 +27,25 @@ function advance(force = false) {
     lastRun = Date.now();
     if (currentHash() === '#/paper') rerender();
   });
+}
+
+const STATUS_WORD = { active: 'شغّالة', paused: 'موقوفة تلقائياً', forced: 'شغّالة رغم الخسارة', off: 'موقوفة منك' };
+const OVERRIDES = [['', 'تلقائي'], ['on', 'شغّلها'], ['off', 'أوقفها']];
+
+function boardSection() {
+  const board = strategyStatus();
+  const ov = db.settings.strategyOverride || {};
+  return html`
+    <h2>لوحة الاستراتيجيات</h2>
+    <p class="fine">لكل استراتيجية: نتيجتها بالاختبار التاريخي على كل الأسواق مقابل نتيجتها بالتداول التجريبي. إذا خسرت بعد ${PAUSE.minTrades} صفقة تجريبية، التطبيق بيوقف إشاراتها تلقائياً لحد ما تشغّلها أنت.</p>
+    <ul class="board">${board.map((b) => html`<li>
+      <div class="top"><b>${b.name}</b><span class="${b.status === 'active' ? 'long-t' : b.status === 'forced' ? '' : 'short-t'}">${STATUS_WORD[b.status]}</span></div>
+      <div class="sub">
+        <span>تاريخي: ${b.bt?.n ? html`<span class="num">${f.r(b.bt.expectancyR)}</span> · ${f.count(b.bt.n, f.TRADES)}` : 'ما في فحص بعد'}</span>
+        <span>تجريبي: ${b.live.n ? html`<span class="num ${b.live.expectancyR >= 0 ? 'long-t' : 'short-t'}">${f.r(b.live.expectancyR)}</span> · ${f.count(b.live.n, f.TRADES)}` : 'ما في صفقات مغلقة بعد'}</span>
+      </div>
+      <div class="chips" role="group" aria-label="تشغيل ${b.name}">${OVERRIDES.map(([v, label]) => html`<button class="chip" data-act="strat-ov" data-id="${b.id}" data-v="${v}" aria-pressed="${String((ov[b.id] || '') === v)}">${label}</button>`)}</div>
+    </li>`)}</ul>`;
 }
 
 function verdictNote(s) {
@@ -79,11 +100,7 @@ export function render() {
     <div class="btn-row"><button class="btn" data-act="paper-advance">${busy ? 'جاري التحديث…' : 'حدّث الآن'}</button></div>
     ${active.length ? html`<ul class="rows">${active.map(activeRow)}</ul>` : html`<p class="muted">ما في صفقات تجريبية مفتوحة.</p>`}
 
-    ${s.byStrategy.length ? html`<h2>حسب الاستراتيجية</h2>
-    <div class="tbl-wrap"><table class="tbl">
-      <thead><tr><th>الاستراتيجية</th><th>صفقات</th><th>ربح</th><th>حي</th><th>تاريخي</th></tr></thead>
-      <tbody>${s.byStrategy.map((g) => html`<tr><td>${strategyById(g.key)?.name || g.key}</td><td class="num">${g.n}</td><td class="num">${Math.round(g.winRate)}%</td><td class="num ${g.expectancyR >= 0 ? 'long-t' : 'short-t'}">${f.r(g.expectancyR)}</td><td class="num">${Number.isFinite(g.btExpectancyR) ? f.r(g.btExpectancyR) : '—'}</td></tr>`)}</tbody>
-    </table></div>` : ''}
+    ${boardSection()}
 
     ${done.length ? html`<h2>المنتهية</h2><ul class="rows">${done.slice(0, 30).map(closedRow)}</ul>
     <p class="fine">«السعر راح بدون دخول» و«ما تعبّى الأمر» مش خسارة: الأمر المحدد ما انلمس. ${s.notFilled ? `صار هيك ${s.notFilled} مرات.` : ''}</p>` : ''}
@@ -109,6 +126,14 @@ export const changes = {
 
 export const actions = {
   'paper-advance': () => { advance(true); rerender(); },
+  'strat-ov': (el) => {
+    const ov = { ...(db.settings.strategyOverride || {}) };
+    if (el.dataset.v) ov[el.dataset.id] = el.dataset.v;
+    else delete ov[el.dataset.id];
+    setSettings({ strategyOverride: ov });
+    toast('تم. بيتطبق من الفحص الجاي.', 'ok');
+    rerender();
+  },
   'paper-clear': () => {
     if (!globalThis.confirm || globalThis.confirm('أكيد بدك تمسح كل الصفقات التجريبية؟')) { clearPaper(); rerender(); }
   },

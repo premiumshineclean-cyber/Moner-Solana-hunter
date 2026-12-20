@@ -57,7 +57,10 @@ const limiters = {
   geckoterminal: new Limiter({ perMinute: 20, minIntervalMs: 2500 }),
   rugcheck: new Limiter({ perMinute: 40, minIntervalMs: 400 }),
   jupiter: new Limiter({ perMinute: 50, minIntervalMs: 300 }),
-  solana: new Limiter({ perMinute: 40, minIntervalMs: 300 }),
+  // The public RPC allows about 100 calls per 10 s per IP; keep well under it.
+  solana: new Limiter({ perMinute: 90, minIntervalMs: 250 }),
+  solanaCustom: new Limiter({ perMinute: 300, minIntervalMs: 100 }),
+  ipfs: new Limiter({ perMinute: 60, minIntervalMs: 200 }),
   trench: new Limiter({ perMinute: 20, minIntervalMs: 1000 }),
   other: new Limiter({ perMinute: 30, minIntervalMs: 200 }),
 };

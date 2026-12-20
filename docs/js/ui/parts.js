@@ -19,10 +19,24 @@ export function verdictShort(level) {
 
 export const trendWord = (v) => f.TREND_AR[v] ?? 'محايد';
 
+// How much the edge can be trusted: the t-statistic of the R results.
+export const confidenceWord = (t) => (!Number.isFinite(t) ? 'غير معروف' : t >= 3 ? 'قوي جداً' : t >= 2 ? 'قوي' : t >= 1 ? 'متوسط' : 'ضعيف');
+
 export function evidenceLine(e) {
   if (!e || !e.all?.n) return 'لا توجد صفقات كافية في الاختبار التاريخي';
   const a = e.all;
-  return `اختبار تاريخي على هذا السوق: ${f.count(a.n, f.TRADES)}، نسبة الربح ${Math.round(a.winRate)}%، متوسط ${f.r(a.expectancyR)} للصفقة بعد رسوم Phantom`;
+  const out = [`اختبار تاريخي على هذا السوق: ${f.count(a.n, f.TRADES)}، نسبة الربح ${Math.round(a.winRate)}%، متوسط ${f.r(a.expectancyR)} للصفقة بعد رسوم Phantom، والثبات الإحصائي ${confidenceWord(a.tStat)}`];
+  if (e.pooled?.n) out.push(`على كل الأسواق: ${f.count(e.pooled.n, f.TRADES)} بمتوسط ${f.r(e.pooled.expectancyR)}`);
+  if (e.btcFiltered) out.push('صفقاتها عكس اتجاه البيتكوين مستبعدة لأنها خسرت تاريخياً');
+  return out.join('. ');
+}
+
+// Signals that move together are one bet: say which one to keep.
+export function clusterNote(res) {
+  const c = res?.cluster;
+  if (!c || !Array.isArray(c.members) || c.members.length < 2) return '';
+  const others = c.members.filter((x) => x !== res.coin).join('، ');
+  return html`<p class="crowd-note">نفس رهان ${others}: حركتهم متشابهة جداً، فخذ وحدة بس. ${c.pick === res.coin ? 'هاي الأقوى بينهم.' : `الأقوى بينهم ${c.pick}.`}</p>`;
 }
 
 // One perp plan as a ticket.
@@ -59,6 +73,7 @@ export function perpTicket(res, { link = true } = {}) {
       <div class="evidence">${evidenceLine(e)}</div>
       ${crowdLine(s.side, res.crowd)}
       ${btcAgainst(s.side, res.btc) ? html`<p class="crowd-note">البيتكوين ${res.btc.high === 1 ? 'صاعد' : 'هابط'} على فريم ${tfLabel(res.btc.highTf)}: الصفقة عكس اتجاه السوق الكبير، فخفّف الحجم.</p>` : ''}
+      ${clusterNote(res)}
     </div>`;
   return link ? html`<a class="ticket" href="#/perp/${encodeURIComponent(res.coin)}">${inner}</a>` : html`<div class="ticket">${inner}</div>`;
 }

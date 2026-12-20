@@ -55,13 +55,14 @@ test('robustness names steady, patchy and thin histories', () => {
 });
 
 test('an edge that lives in one stretch of the history is downgraded', async () => {
-  const { classifyQuality } = await import('../docs/js/ta/backtest.js');
-  const all = { n: 20, expectancyR: 0.3, profitFactor: 1.6 };
-  const oos = { n: 5, expectancyR: 0.2 };
+  const { classifyQuality, statsR } = await import('../docs/js/ta/backtest.js');
+  const rep = (p, k) => Array.from({ length: k }, () => p).flat();
+  const all = statsR(rep([2, -1], 20));
+  const oos = statsR(rep([2, -1], 5));
   assert.equal(classifyQuality({ all, oos }), 'strong');
   assert.equal(classifyQuality({ all, oos, consistency: { verdict: 'patchy', positive: 2, covered: 4 } }), 'medium');
   assert.equal(classifyQuality({ all, oos, consistency: { verdict: 'mostly', positive: 3, covered: 4 } }), 'strong');
-  const med = { n: 8, expectancyR: 0.2, profitFactor: 1.2 };
+  const med = statsR(rep([1.5, -1], 16));
   assert.equal(classifyQuality({ all: med, oos }), 'medium');
   assert.equal(classifyQuality({ all: med, oos, consistency: { verdict: 'patchy', positive: 1, covered: 4 } }), 'weak');
   assert.equal(classifyQuality({ all: med, oos, consistency: { verdict: 'patchy', positive: 2, covered: 4 } }), 'medium');

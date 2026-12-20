@@ -1,13 +1,19 @@
 // Leverage scanner for Phantom Perps markets (Hyperliquid). For each market:
-// candles → indicators → every strategy backtested on that market's own
-// history (fees included) → only strategies with an edge may signal → plan
-// with stop, targets, the highest leverage that keeps liquidation 1.5x beyond
-// the stop, position size and funding cost.
+// up to 5000 candles → indicators → every strategy backtested on that market's
+// own history (fees included). Then, across the whole scan: each strategy's
+// trades pooled over all markets, and whether trading against Bitcoin's trend
+// has paid. Only strategies with enough evidence may signal → plan with stop,
+// targets, the highest leverage that keeps liquidation 1.5x beyond the stop,
+// position size and funding cost. Correlated signals are flagged as one bet.
 import { markets, candles as fetchCandles, book, predictedFundings, fundingHistory } from '../data/hyperliquid.js';
 import { fundingSummary, crowding, bookContext, hourlyProfile } from './context.js';
 import { cached } from '../data/http.js';
+import { loadHistory } from '../data/candleStore.js';
 import { buildContext, STRATEGIES, activeSignal, htfBias } from '../ta/strategies.js';
-import { evaluateStrategy } from '../ta/backtest.js';
+import { evaluateStrategy, classifyQuality } from '../ta/backtest.js';
+import {
+  EVIDENCE, compactTrades, statsFromRows, pooledStats, btcBiasSeries, btcSplit, btcModes, btcRelation, pickSignal, signalClusters, riskBudget,
+} from './evidence.js';
 import { mmrFromMaxLeverage, maxSafeLeverage, liquidationPrice, positionSize, fundingCost, liqDistancePct, roundPx } from '../ta/risk.js';
 import { intervalMs } from '../ta/mtf.js';
 
@@ -15,13 +21,14 @@ export const PHANTOM_FEE_PCT = 0.095; // Phantom builder fee 0.05% + Hyperliquid
 
 export const PERP_DEFAULTS = {
   tf: '1h',
-  bars: 1000,
+  bars: 5000,
   top: 20,
   lookback: 6,
   feePct: PHANTOM_FEE_PCT,
   riskPct: 1,
   accountUsd: 1000,
   levCap: 20,
+  maxOpenRiskPct: 3,
   always: ['BTC', 'ETH', 'SOL'],
 };
 
@@ -96,23 +103,23 @@ function trendOf(ctx, i) {
   return { base, mid: htfBias(ctx, i, 'mid'), high: htfBias(ctx, i, 'high'), midTf: ctx.htf.mid?.tf, highTf: ctx.htf.high?.tf };
 }
 
-export function analyzeMarket(market, candles, opts = {}, live = null) {
+// One market on its own history: backtests, and each strategy's latest signal.
+// Nothing is graded here; that needs the whole scan (finalizeMarket).
+export function analyzeBase(market, candles, opts = {}) {
   const o = { ...PERP_DEFAULTS, ...opts };
   if (!candles || candles.length < 300) return { coin: market.coin, market, error: 'سجل الأسعار قصير جداً للتحليل' };
   const ctx = buildContext(candles, o.tf);
   const i = ctx.n - 1;
   const startIndex = Math.min(250, Math.floor(ctx.n * 0.25));
   const evals = {};
+  const candidates = {};
   for (const s of STRATEGIES) {
     const e = evaluateStrategy(ctx, s, { startIndex, feePct: o.feePct });
-    evals[s.id] = o.detail ? e : { id: e.id, all: e.all, oos: e.oos, consistency: e.consistency, quality: e.quality, open: e.open };
+    const tr = compactTrades(e.trades, ctx);
+    evals[s.id] = o.detail ? { ...e, tr } : { id: e.id, all: e.all, oos: e.oos, consistency: e.consistency, quality: e.quality, open: e.open, meta: e.meta, tr };
+    candidates[s.id] = activeSignal(ctx, i, { lookback: o.lookback, strategies: [s], missedR: MISSED_R });
   }
-  const allowed = STRATEGIES.filter((s) => evals[s.id].quality !== 'weak');
   const price = Number.isFinite(market.markPx) ? market.markPx : ctx.c[i];
-  const signal = allowed.length ? applyLive(activeSignal(ctx, i, { lookback: o.lookback, strategies: allowed, missedR: MISSED_R }), price, live) : null;
-  const plan = signal && (signal.status === 'valid' || signal.status === 'missed')
-    ? perpPlan(signal, { price, maxLeverage: market.maxLeverage, funding: market.funding, szDecimals: market.szDecimals, ...o })
-    : null;
   const out = {
     coin: market.coin,
     market,
@@ -124,14 +131,86 @@ export function analyzeMarket(market, candles, opts = {}, live = null) {
     adx: ctx.adx[i],
     atrPct: (ctx.atr[i] / ctx.c[i]) * 100,
     evals,
-    signal,
-    quality: signal ? evals[signal.strategy].quality : null,
-    plan,
+    candidates,
+    recent: ctx.c.slice(-(EVIDENCE.corrBars + 1)),
     lastClose: ctx.t[i],
+    history: { bars: ctx.n, from: ctx.t[0] },
   };
+  if (market.coin === 'BTC') out.btcBias = btcBiasSeries(ctx);
   if (o.detail) out.ctx = ctx;
   return out;
 }
+
+const blockedByBtc = (o, coin, id) => coin !== 'BTC' && o.btcModes?.byStrategy?.[id]?.mode === 'block';
+
+// Grades with the scan's evidence. When trading against Bitcoin's trend lost
+// money for a strategy, those trades are taken out of its record too: the
+// record then shows the strategy as it is actually used.
+function gradeEvals(base, o) {
+  const bias = o.btcBiasByTime;
+  for (const [id, e] of Object.entries(base.evals)) {
+    if (blockedByBtc(o, base.coin, id) && bias && Array.isArray(e.tr) && e.meta) {
+      const keep = e.tr.map(([, dir, t]) => btcRelation(dir, bias.get(t) ?? 0) !== 'against');
+      const rows = e.tr.filter((_, k) => keep[k]);
+      const s = statsFromRows(rows, e.meta);
+      e.btcFiltered = { kept: rows.length, dropped: e.tr.length - rows.length };
+      e.all = s.all;
+      e.oos = s.oos;
+      e.consistency = s.consistency;
+      if (Array.isArray(e.trades)) e.trades = e.trades.filter((_, k) => keep[k]);
+      e.tr = rows;
+    }
+    e.pooled = o.pooled?.[id] || null;
+    e.quality = classifyQuality({ all: e.all, oos: e.oos, consistency: e.consistency, pooled: e.pooled });
+  }
+}
+
+// Picks the signal from the strategies that pass, and plans it.
+export function finalizeMarket(base, opts = {}, live = null) {
+  if (!base || base.error) return base;
+  const o = { ...PERP_DEFAULTS, ...opts };
+  gradeEvals(base, o);
+  const paused = new Set(o.paused || []);
+  const btc = base.coin === 'BTC' ? null : (o.btc || base.btc || null);
+  if (btc) base.btc = btc;
+  const skipped = [];
+  const cands = {};
+  for (const [id, c] of Object.entries(base.candidates || {})) {
+    if (!c || base.evals[id]?.quality === 'weak') continue;
+    if (paused.has(id)) { skipped.push({ strategy: id, reason: 'paused' }); continue; }
+    if (btc && blockedByBtc(o, base.coin, id) && btcRelation(c.side === 'long' ? 1 : -1, btc.high) === 'against') {
+      skipped.push({ strategy: id, reason: 'btc' });
+      continue;
+    }
+    cands[id] = c;
+  }
+  const signal = applyLive(pickSignal(cands), base.price, live);
+  const plan = signal && (signal.status === 'valid' || signal.status === 'missed')
+    ? perpPlan(signal, { price: base.price, maxLeverage: base.market.maxLeverage, funding: base.market.funding, szDecimals: base.market.szDecimals, ...o })
+    : null;
+  return Object.assign(base, { signal, quality: signal ? base.evals[signal.strategy].quality : null, plan, skipped });
+}
+
+export function analyzeMarket(market, candles, opts = {}, live = null) {
+  return finalizeMarket(analyzeBase(market, candles, opts), opts, live);
+}
+
+// Scan-wide evidence from the per-market results (BTC must be among them for the trend split).
+export function scanEvidence(bases) {
+  const btcBase = bases.find((r) => r.coin === 'BTC' && !r.error && r.btcBias);
+  const bias = btcBase?.btcBias || null;
+  const split = bias ? btcSplit(bases, bias) : null;
+  const modes = split ? btcModes(split) : null;
+  const blocked = (r, id, row) => blockedByBtc({ btcModes: modes }, r.coin, id) && btcRelation(row[1], bias.get(row[2]) ?? 0) === 'against';
+  const pooled = pooledStats(bases, { exclude: modes ? blocked : null });
+  const btc = btcBase ? { high: btcBase.trend.high, highTf: btcBase.trend.highTf } : null;
+  return { pooled, btcModes: modes, btcBiasByTime: bias, btc, split };
+}
+
+const slimEval = (e) => {
+  const { tr, meta, ...rest } = e;
+  return rest;
+};
 
 export function rankResults(results) {
   const key = (r) => (r.signal
@@ -146,7 +225,7 @@ export function rankResults(results) {
 }
 
 export function loadCandles(coin, tf, bars) {
-  return cached(`hlc:${coin}:${tf}:${bars}`, Math.min(60_000, intervalMs(tf) / 4), () => fetchCandles(coin, tf, bars));
+  return cached(`hlc:${coin}:${tf}:${bars}`, Math.min(60_000, intervalMs(tf) / 4), () => loadHistory({ coin, tf, bars, fetchFn: fetchCandles }));
 }
 
 export async function scanPerps({ settings = {}, watch = [], onProgress = () => {} } = {}) {
@@ -162,21 +241,24 @@ export async function scanPerps({ settings = {}, watch = [], onProgress = () => 
     if (pick.size >= o.top + o.always.length) break;
     pick.set(m.coin, m);
   }
-  const results = [];
+  const bases = [];
+  const lives = new Map();
   let k = 0;
   for (const m of pick.values()) {
     k += 1;
     onProgress(`تحليل ${m.coin} (${k}/${pick.size})…`);
     try {
       const { candles, live } = await loadCandles(m.coin, o.tf, o.bars);
-      results.push(analyzeMarket(m, candles, o, live));
+      lives.set(m.coin, live);
+      bases.push(analyzeBase(m, candles, o));
     } catch (e) {
-      results.push({ coin: m.coin, market: m, error: e.message });
+      bases.push({ coin: m.coin, market: m, error: e.message });
     }
   }
   // Every altcoin carries Bitcoin's trend, which most of them follow.
-  const btc = results.find((r) => r.coin === 'BTC' && !r.error && r.trend);
-  if (btc) for (const r of results) if (r !== btc && !r.error) r.btc = { high: btc.trend.high, highTf: btc.trend.highTf };
+  const ev = scanEvidence(bases);
+  const fo = { ...o, pooled: ev.pooled, btcModes: ev.btcModes, btcBiasByTime: ev.btcBiasByTime, btc: ev.btc };
+  const results = bases.map((b) => finalizeMarket(b, fo, lives.get(b.coin)));
   // One request gives every coin's funding on Hyperliquid, Binance and Bybit.
   const pf = await predictedFundings().catch(() => null);
   if (pf) {
@@ -186,15 +268,55 @@ export async function scanPerps({ settings = {}, watch = [], onProgress = () => 
   }
   const ok = results.filter((r) => !r.error);
   const fundingAvg = ok.length ? ok.reduce((s, r) => s + (r.market.funding || 0), 0) / ok.length : null;
-  return { results: rankResults(results), at: Date.now(), tf: o.tf, fundingAvg, universe: all.length };
+  const clusters = signalClusters(results);
+  for (const c of clusters) for (const r of results) if (c.members.includes(r.coin)) r.cluster = c;
+  const risk = riskBudget({ results, clusters, riskPct: o.riskPct, maxOpenRiskPct: o.maxOpenRiskPct });
+  const bars = ok.map((r) => r.history.bars).sort((a, b) => a - b);
+  const medianBars = bars.length ? bars[Math.floor(bars.length / 2)] : 0;
+  for (const r of results) {
+    delete r.candidates;
+    delete r.recent;
+    delete r.btcBias;
+    if (r.evals) r.evals = Object.fromEntries(Object.entries(r.evals).map(([id, e]) => [id, slimEval(e)]));
+  }
+  return {
+    results: rankResults(results),
+    at: Date.now(),
+    tf: o.tf,
+    fundingAvg,
+    universe: all.length,
+    pooled: ev.pooled,
+    btcFilter: ev.btcModes ? { overall: ev.btcModes.overall, modes: ev.btcModes.byStrategy, split: ev.split.overall } : null,
+    clusters,
+    risk,
+    history: { bars: medianBars, days: Math.round((medianBars * intervalMs(o.tf)) / 86_400_000) },
+  };
 }
 
-export async function marketDetail(coin, settings = {}) {
-  const o = { ...PERP_DEFAULTS, ...settings, detail: true };
+// The scan's evidence in the shape finalizeMarket takes, for one market's detail page.
+export function evidenceFromScan(scan, paused = []) {
+  if (!scan) return { paused };
+  return { pooled: scan.pooled || null, btcModes: scan.btcFilter ? { byStrategy: scan.btcFilter.modes } : null, paused };
+}
+
+export async function marketDetail(coin, settings = {}, evidence = {}) {
+  const o = { ...PERP_DEFAULTS, ...settings, ...evidence, detail: true };
   const m = (await markets()).find((x) => x.coin === coin);
   if (!m) throw new Error('السوق غير موجود');
-  const { candles, live } = await loadCandles(coin, o.tf, Math.max(o.bars, 2000));
+  const { candles, live } = await loadCandles(coin, o.tf, o.bars);
+  // Bitcoin's trend over the same history, to judge trades against it.
+  if (coin !== 'BTC') {
+    try {
+      const b = await loadCandles('BTC', o.tf, o.bars);
+      const bctx = buildContext(b.candles, o.tf);
+      o.btcBiasByTime = btcBiasSeries(bctx);
+      o.btc = { high: htfBias(bctx, bctx.n - 1, 'high'), highTf: bctx.htf.high?.tf };
+    } catch { /* without Bitcoin the market is judged on its own */ }
+  }
   const r = analyzeMarket(m, candles, o, live);
+  delete r.candidates;
+  delete r.recent;
+  delete r.btcBias;
   r.live = live;
   try {
     const b = await book(coin);

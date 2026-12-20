@@ -1,0 +1,528 @@
+// Launch radar maths. A pump.fun launch is judged from what is known at
+// creation (dev buy, creator history, name) and what arrives after it: the
+// token's metadata, DexScreener market data and the on-chain check of who
+// bought in the first blocks. Pure: no network and no clock; time comes in.
+
+// pump.fun bonding curve, approximate: tokens leave the curve until about
+// 793M of the 1B supply are sold, then the token graduates (about 410 SOL of
+// market cap, near $70K).
+export const PUMP = {
+  supply: 1e9,
+  initVSol: 30,
+  initVTokens: 1_073_000_000,
+  curveTokens: 793_100_000,
+};
+const K = PUMP.initVSol * PUMP.initVTokens;
+PUMP.startMcapSol = (K * PUMP.supply) / PUMP.initVTokens ** 2;
+PUMP.gradMcapSol = (K * PUMP.supply) / (PUMP.initVTokens - PUMP.curveTokens) ** 2;
+
+export const SNIPE_SLOTS = 3; // blocks after creation that count as sniping
+export const HISTORY_MS = 24 * 3600_000;
+export const STAGE_AR = { fresh: 'لسا منطلقة', early: 'بداية المنحنى', running: 'ماشية', graduating: 'قرب التخرج', migrated: 'تخرجت', stalled: 'واقفة' };
+export const VERDICT_AR = { promising: 'واعدة', watch: 'راقبها', weak: 'ضعيفة', danger: 'خطر' };
+
+// Rules taken from the meme-coin-hunter library: how many videos said it and one source.
+export const RULES = {
+  half2x: { n: 4, url: 'https://youtu.be/-CqeZXmiF50' },
+  initials: { n: 3, url: 'https://youtu.be/Qa4fxJ1m_Vs' },
+  beforeMigration: { n: 2, url: 'https://youtu.be/870BhZZXy2w' },
+  migrationRetest: { n: 2, url: 'https://youtu.be/UgNhBWkKUEM' },
+  devSellOrder: { n: 2, url: 'https://youtu.be/AdjBfh94FU0' },
+  snipers: { n: 3, url: 'https://youtu.be/-aidVeOuMGk' },
+  bundles: { n: 4, url: 'https://youtu.be/QkSlTHBNz1o' },
+  fewGraduate: { n: 2, url: 'https://youtu.be/3YRJ4Jblzvg' },
+  followDevs: { n: 1, url: 'https://youtu.be/URsU1PX0eYE' },
+};
+
+const MINT = /^[1-9A-HJ-NP-Za-km-z]{32,48}$/;
+export const isAddress = (s) => typeof s === 'string' && MINT.test(s.trim());
+const num = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
+const str = (v, max = 80) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const clamp01 = (x) => Math.min(1, Math.max(0, x));
+export const shortAddr = (a) => (typeof a === 'string' && a.length > 10 ? `${a.slice(0, 4)}…${a.slice(-4)}` : a || '');
+
+// --- the PumpPortal stream ------------------------------------------------------
+
+// One message of PumpPortal's data stream. Field names are read loosely: the
+// stream is not documented field by field, so anything unexpected is "unknown".
+export function parsePumpMessage(raw, now = 0) {
+  let m = raw;
+  if (typeof raw === 'string') {
+    try { m = JSON.parse(raw); } catch { return { kind: 'unknown' }; }
+  }
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return { kind: 'unknown' };
+  const mint = str(m.mint, 64);
+  const tx = str(m.txType, 24).toLowerCase();
+  if (!mint) return typeof m.message === 'string' || typeof m.errors === 'string' ? { kind: 'ack', text: str(m.message || m.errors, 200) } : { kind: 'unknown' };
+  if (!MINT.test(mint)) return { kind: 'unknown' };
+  if (tx === 'create' || (!tx && (m.name !== undefined || m.symbol !== undefined) && m.uri !== undefined)) return { kind: 'create', launch: launchFromCreate(m, mint, now) };
+  if (tx.includes('migrat') || (!tx && /raydium|pump-?amm|pumpswap/i.test(str(m.pool, 24)))) return { kind: 'migrate', mint, at: now, pool: str(m.pool, 24), signature: str(m.signature, 100) };
+  if (tx === 'buy' || tx === 'sell') return { kind: 'trade', mint, side: tx, sol: num(m.solAmount), trader: str(m.traderPublicKey, 64), at: now };
+  return { kind: 'unknown' };
+}
+
+function launchFromCreate(m, mint, now) {
+  return {
+    mint,
+    name: str(m.name, 60),
+    symbol: str(m.symbol, 20),
+    uri: str(m.uri, 300),
+    creator: isAddress(m.traderPublicKey) ? m.traderPublicKey.trim() : '',
+    curve: isAddress(m.bondingCurveKey) ? m.bondingCurveKey.trim() : '',
+    signature: str(m.signature, 100),
+    pool: str(m.pool, 24).toLowerCase() || 'pump',
+    devBuyTokens: num(m.initialBuy),
+    devBuySol: num(m.solAmount),
+    mcapSol: num(m.marketCapSol),
+    vTokens: num(m.vTokensInBondingCurve),
+    createdAt: now,
+    seen: 'created',
+    meta: null,
+    metaStatus: 'pending',
+    market: null,
+    forensics: null,
+    migrated: false,
+  };
+}
+
+// A token that reached the radar some other way (migration, a tracked wallet's
+// buy, a news item or a link): only its address is known.
+export function stubLaunch(mint, now, seen = 'other') {
+  return { mint, name: '', symbol: '', uri: '', creator: '', curve: '', signature: '', pool: 'pump', devBuyTokens: NaN, devBuySol: NaN, mcapSol: NaN, vTokens: NaN, createdAt: now, seen, meta: null, metaStatus: 'none', market: null, forensics: null, migrated: false };
+}
+
+// --- metadata (pump.fun keeps it on IPFS) --------------------------------------
+
+// Only https links are followed or shown: no javascript:, data: or bare text.
+export function safeUrl(v) {
+  if (typeof v !== 'string') return '';
+  const s = v.trim();
+  return /^https:\/\/[^\s<>"']+$/i.test(s) && s.length <= 400 ? s : '';
+}
+
+export function metaUrl(uri) {
+  if (typeof uri !== 'string') return '';
+  const s = uri.trim();
+  if (s.startsWith('ipfs://')) return `https://ipfs.io/ipfs/${s.slice(7)}`;
+  return safeUrl(s);
+}
+
+function social(v, kind) {
+  if (typeof v !== 'string' || !v.trim()) return '';
+  const s = v.trim();
+  if (kind === 'twitter' && /^@?[A-Za-z0-9_]{1,15}$/.test(s)) return `https://x.com/${s.replace('@', '')}`;
+  if (kind === 'telegram' && /^@?[A-Za-z0-9_]{4,32}$/.test(s)) return `https://t.me/${s.replace('@', '')}`;
+  if (/^http:\/\//i.test(s)) return safeUrl(`https://${s.slice(7)}`);
+  if (!/^https?:\/\//i.test(s) && /^[a-z0-9.-]+\.[a-z]{2,}(\/\S*)?$/i.test(s)) return safeUrl(`https://${s}`);
+  return safeUrl(s);
+}
+
+export function cleanMeta(m) {
+  if (!m || typeof m !== 'object') return { description: '', twitter: '', telegram: '', website: '', image: '' };
+  return {
+    description: str(m.description, 400),
+    twitter: social(m.twitter, 'twitter'),
+    telegram: social(m.telegram, 'telegram'),
+    website: social(m.website, 'website'),
+    image: safeUrl(m.image),
+  };
+}
+
+// --- DexScreener market --------------------------------------------------------
+
+// The best pair of one token from a /tokens/v1 answer (several pairs can exist
+// once it has moved from the curve to an exchange).
+export function marketFromPairs(pairs, mint, at) {
+  const own = (Array.isArray(pairs) ? pairs : []).filter((p) => p?.baseToken?.address === mint);
+  if (!own.length) return null;
+  const rank = (p) => (num(p.liquidity?.usd) || 0) + (num(p.volume?.h1) || 0) / 10;
+  const p = own.slice().sort((a, b) => rank(b) - rank(a))[0];
+  const priceUsd = num(p.priceUsd);
+  const priceNative = num(p.priceNative);
+  const links = [];
+  for (const s of p.info?.socials || []) { const url = safeUrl(s?.url); if (url) links.push({ type: str(s.type, 20) || 'link', url }); }
+  for (const w of p.info?.websites || []) { const url = safeUrl(w?.url); if (url) links.push({ type: 'website', url }); }
+  return {
+    pair: str(p.pairAddress, 64),
+    dex: str(p.dexId, 24),
+    url: safeUrl(p.url),
+    name: str(p.baseToken?.name, 60),
+    symbol: str(p.baseToken?.symbol, 20),
+    priceUsd,
+    solUsd: priceUsd > 0 && priceNative > 0 ? priceUsd / priceNative : NaN,
+    mcapUsd: num(p.marketCap ?? p.fdv),
+    liqUsd: num(p.liquidity?.usd),
+    buysM5: num(p.txns?.m5?.buys) || 0,
+    sellsM5: num(p.txns?.m5?.sells) || 0,
+    buysH1: num(p.txns?.h1?.buys) || 0,
+    sellsH1: num(p.txns?.h1?.sells) || 0,
+    volM5: num(p.volume?.m5) || 0,
+    volH1: num(p.volume?.h1) || 0,
+    chgM5: num(p.priceChange?.m5),
+    chgH1: num(p.priceChange?.h1),
+    createdAt: num(p.pairCreatedAt),
+    profile: Boolean(p.info),
+    links,
+    at,
+  };
+}
+
+export function applyMarket(l, market) {
+  if (!market) return l;
+  l.market = market;
+  if (!l.symbol) l.symbol = market.symbol;
+  if (!l.name) l.name = market.name;
+  // On an exchange rather than the pump.fun curve: it has graduated.
+  if (/pumpswap|raydium|meteora|orca/i.test(market.dex) && (l.pool === 'pump' || !l.pool)) l.migrated = true;
+  if (l.seen !== 'created' && Number.isFinite(market.createdAt) && market.createdAt < l.createdAt) l.createdAt = market.createdAt;
+  return l;
+}
+
+// --- curve progress and stage --------------------------------------------------
+
+export const devBuyPct = (l) => (Number.isFinite(l?.devBuyTokens) ? (l.devBuyTokens / PUMP.supply) * 100 : NaN);
+const progressFromVTokens = (vT) => clamp01((PUMP.initVTokens - vT) / PUMP.curveTokens);
+const progressFromMcapSol = (mc) => (mc > 0 ? progressFromVTokens(Math.sqrt((K * PUMP.supply) / mc)) : NaN);
+
+// Share of the curve sold, 0..1 (1 once graduated). Approximate.
+export function bondingProgress(l) {
+  if (!l) return NaN;
+  if (l.migrated) return 1;
+  if (l.pool && l.pool !== 'pump') return NaN;
+  const m = l.market;
+  if (m && Number.isFinite(m.mcapUsd) && m.solUsd > 0) return progressFromMcapSol(m.mcapUsd / m.solUsd);
+  if (Number.isFinite(l.vTokens) && l.vTokens > 0) return progressFromVTokens(l.vTokens);
+  if (Number.isFinite(l.mcapSol)) return progressFromMcapSol(l.mcapSol);
+  return NaN;
+}
+
+export function stageOf(l, now) {
+  if (l.migrated) return 'migrated';
+  const p = bondingProgress(l);
+  const age = now - (l.createdAt || now);
+  if (p >= 0.85) return 'graduating';
+  if (p >= 0.4) return 'running';
+  if (age > 20 * 60_000 && !(p >= 0.08)) return 'stalled';
+  if (age < 3 * 60_000 && !(p >= 0.08)) return 'fresh';
+  return 'early';
+}
+
+// --- creator and name history --------------------------------------------------
+
+export const normKey = (s) => (typeof s === 'string' ? s.toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '') : '');
+
+export function loadHistory(h) {
+  const ok = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? o : {});
+  const out = { creators: {}, names: {} };
+  for (const part of ['creators', 'names']) {
+    for (const [k, v] of Object.entries(ok(h?.[part]))) if (Array.isArray(v)) out[part][k] = v.filter(Number.isFinite);
+  }
+  return out;
+}
+
+// Records a launch and returns how many launches the creator made, and how many
+// earlier launches used the same name or ticker, in the last 24 hours.
+export function noteLaunch(hist, l, now) {
+  const cut = now - HISTORY_MS;
+  const recent = (arr) => (arr || []).filter((t) => t >= cut);
+  let creatorCount = 1;
+  if (l.creator) {
+    const list = recent(hist.creators[l.creator]);
+    list.push(now);
+    hist.creators[l.creator] = list;
+    creatorCount = list.length;
+  }
+  let cloneCount = 0;
+  for (const key of [`s:${normKey(l.symbol)}`, `n:${normKey(l.name)}`]) {
+    if (key.length < 4) continue; // "s:" plus at least two characters
+    const list = recent(hist.names[key]);
+    cloneCount = Math.max(cloneCount, list.length);
+    list.push(now);
+    hist.names[key] = list;
+  }
+  return { creatorCount, cloneCount };
+}
+
+export function pruneHistory(hist, now, maxEntries = 6000) {
+  const cut = now - HISTORY_MS;
+  const out = { creators: {}, names: {} };
+  const entries = [];
+  for (const part of ['creators', 'names']) {
+    for (const [k, v] of Object.entries(hist[part] || {})) {
+      const keep = v.filter((t) => t >= cut);
+      if (keep.length) entries.push([part, k, keep]);
+    }
+  }
+  entries.sort((a, b) => Math.max(...b[2]) - Math.max(...a[2]));
+  let total = 0;
+  for (const [part, k, keep] of entries) {
+    if (total + keep.length > maxEntries) break;
+    out[part][k] = keep;
+    total += keep.length;
+  }
+  return out;
+}
+
+// The first of the user's keywords found in the token's name, ticker or
+// description. Short keywords must match a whole word or the ticker.
+export function matchKeyword(l, keywords = []) {
+  const text = [l.name, l.symbol, l.meta?.description].filter(Boolean).join(' ').toLowerCase().normalize('NFKC');
+  const words = new Set(text.split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+  const flat = normKey(text);
+  for (const raw of keywords || []) {
+    const k = String(raw).toLowerCase().normalize('NFKC').trim();
+    if (!k) continue;
+    const kw = normKey(k);
+    if (!kw) continue;
+    if (/\s/.test(k) ? flat.includes(kw) : words.has(k) || normKey(l.symbol) === kw || (kw.length >= 4 && flat.includes(kw))) return raw.trim();
+  }
+  return null;
+}
+
+// --- on-chain check -------------------------------------------------------------
+
+const uiAmount = (u) => {
+  if (!u) return 0;
+  if (u.uiAmountString !== undefined && Number.isFinite(Number(u.uiAmountString))) return Number(u.uiAmountString);
+  if (u.uiAmount !== null && u.uiAmount !== undefined && Number.isFinite(Number(u.uiAmount))) return Number(u.uiAmount);
+  return Number(u.amount) / 10 ** (Number(u.decimals) || 0) || 0;
+};
+export const tokenAmount = uiAmount;
+
+export function feePayer(tx) {
+  const k = tx?.transaction?.message?.accountKeys?.[0];
+  return typeof k === 'string' ? k : k?.pubkey || '';
+}
+
+// Change of each owner's balance of `mint` in one parsed transaction.
+export function tokenDeltas(tx, mint) {
+  const meta = tx?.meta;
+  const out = new Map();
+  if (!meta) return out;
+  const sum = (list) => {
+    const m = new Map();
+    for (const b of list || []) if (b?.mint === mint && b.owner) m.set(b.owner, (m.get(b.owner) || 0) + uiAmount(b.uiTokenAmount));
+    return m;
+  };
+  const pre = sum(meta.preTokenBalances);
+  const post = sum(meta.postTokenBalances);
+  for (const o of new Set([...pre.keys(), ...post.keys()])) out.set(o, (post.get(o) || 0) - (pre.get(o) || 0));
+  return out;
+}
+
+// Change of each mint held by `owner` in one parsed transaction.
+export function walletDeltas(tx, owner) {
+  const meta = tx?.meta;
+  const out = new Map();
+  if (!meta) return out;
+  const add = (list, sign) => {
+    for (const b of list || []) if (b?.owner === owner && b.mint) out.set(b.mint, (out.get(b.mint) || 0) + sign * uiAmount(b.uiTokenAmount));
+  };
+  add(meta.preTokenBalances, -1);
+  add(meta.postTokenBalances, 1);
+  return out;
+}
+
+// Who bought in the creation block (a bundle) and in the next few blocks
+// (snipers), what the developer holds now, and how concentrated the holders
+// are. `sigs` are the mint's signatures newest first, as the RPC returns them;
+// `txs` the parsed transactions that could be read, by signature.
+export function forensicsFromChain({ sigs = [], txs = {}, mint, dev = '', curve = '', largest = [], owners = {}, devBalance = NaN, devBuyTokens = NaN, migrated = false, supply = PUMP.supply } = {}) {
+  const ok = sigs.filter((s) => s && !s.err && Number.isFinite(s.slot));
+  if (!ok.length) return { error: 'no-history' };
+  const creationSlot = Math.min(...ok.map((s) => s.slot));
+  const oldestFirst = ok.slice().reverse();
+  const bundle = oldestFirst.filter((s) => s.slot === creationSlot);
+  const snipe = oldestFirst.filter((s) => s.slot > creationSlot && s.slot <= creationSlot + SNIPE_SLOTS);
+  const devAddr = dev || feePayer(txs[bundle[0]?.signature]);
+  const bundlers = new Map();
+  const snipers = new Map();
+  let devBought = 0;
+  let read = 0;
+  let missing = 0;
+  for (const s of [...bundle, ...snipe]) {
+    const tx = txs[s.signature];
+    if (!tx) { missing += 1; continue; }
+    read += 1;
+    for (const [owner, d] of tokenDeltas(tx, mint)) {
+      if (!(d > 0) || owner === curve) continue;
+      if (owner === devAddr) { devBought += d; continue; }
+      const map = s.slot === creationSlot ? bundlers : snipers;
+      map.set(owner, (map.get(owner) || 0) + d);
+    }
+  }
+  const full = supply > 0 ? supply : PUMP.supply;
+  const pct = (tokens) => (tokens / full) * 100;
+  const total = (map) => [...map.values()].reduce((a, b) => a + b, 0);
+  const bought = devBought > 0 ? devBought : Number.isFinite(devBuyTokens) ? devBuyTokens : 0;
+  // Holder concentration without the curve's (or, after graduation, the pool's) account.
+  let rest = (largest || []).filter((a) => a && Number.isFinite(a.amount) && a.amount > 0);
+  let excludedPool = false;
+  const before = rest.length;
+  rest = rest.filter((a) => !curve || owners[a.address] !== curve);
+  if (rest.length < before) excludedPool = true;
+  else if (rest.length && pct(rest[0].amount) > 15 && (migrated || !curve) && owners[rest[0].address] !== devAddr) {
+    rest = rest.slice(1);
+    excludedPool = true;
+  }
+  const top10 = rest.slice(0, 10).reduce((s, a) => s + a.amount, 0);
+  return {
+    creationSlot,
+    bundleTx: bundle.length,
+    sniperTx: snipe.length,
+    bundlers: bundlers.size,
+    snipers: snipers.size,
+    bundlePct: pct(total(bundlers)),
+    sniperPct: pct(total(snipers)),
+    dev: devAddr,
+    devBoughtPct: bought > 0 ? pct(bought) : NaN,
+    devNowPct: Number.isFinite(devBalance) ? pct(devBalance) : NaN,
+    devSold: Number.isFinite(devBalance) && bought > 0 ? devBalance < bought * 0.5 : null,
+    top10Pct: rest.length ? pct(top10) : NaN,
+    excludedPool,
+    read,
+    missing,
+    partial: missing > 0,
+  };
+}
+
+// --- score ------------------------------------------------------------------------
+
+// 0-100 with the reasons. Any danger flag makes the verdict "danger" whatever
+// the number says.
+export function scoreLaunch(l, { now, minScore = 70 } = {}) {
+  const flags = [];
+  const add = (level, text, rule = null) => flags.push({ level, text, rule });
+  let s = 50;
+  const stage = stageOf(l, now);
+  const progress = bondingProgress(l);
+  const age = now - (l.createdAt || now);
+
+  const meta = l.meta;
+  const links = { twitter: meta?.twitter, telegram: meta?.telegram, website: meta?.website };
+  for (const x of l.market?.links || []) {
+    if (/twitter|x\.com/i.test(x.type + x.url) && !links.twitter) links.twitter = x.url;
+    else if (/telegram/i.test(x.type) && !links.telegram) links.telegram = x.url;
+    else if (x.type === 'website' && !links.website) links.website = x.url;
+  }
+  const nLinks = [links.twitter, links.telegram, links.website].filter(Boolean).length;
+  if (l.metaStatus === 'ok' || l.market?.links?.length) {
+    if (!nLinks) { s -= 12; add('warn', 'ما في تويتر ولا تيليجرام ولا موقع: ما في مجتمع يبني عليه'); } else {
+      s += 4 * nLinks + (links.twitter ? 4 : 0);
+      add('good', `عنده ${[links.twitter && 'تويتر', links.telegram && 'تيليجرام', links.website && 'موقع'].filter(Boolean).join(' و')}`);
+    }
+    if (links.twitter && /\/status\/\d+/.test(links.twitter)) { s -= 6; add('warn', 'رابط تويتر لتغريدة مش لحساب المشروع: غالباً ركوب على تغريدة مشهور'); }
+  }
+
+  const dev = devBuyPct(l);
+  if (dev > 20) { s -= 30; add('danger', `المطوّر اشترى ${dev.toFixed(1)}% عند الإطلاق: بيقدر يهدّ السعر لحاله`); } else if (dev > 10) { s -= 15; add('warn', `المطوّر اشترى ${dev.toFixed(1)}% عند الإطلاق (الحد المقبول 5% وبعضهم بيقبل 8%)`); } else if (dev >= 0.5 && dev <= 5) { s += 4; add('good', `المطوّر حط حصة معقولة (${dev.toFixed(1)}%)`); }
+
+  if (l.creatorCount >= 3) { s -= 25; add('danger', `نفس المطوّر أطلق ${l.creatorCount} عملات خلال 24 ساعة: مُطلِق متسلسل`); } else if (l.creatorCount === 2) { s -= 10; add('warn', 'نفس المطوّر أطلق عملة ثانية اليوم'); }
+  if (l.cloneCount >= 1) { s -= 12; add('warn', `نفس الاسم أو الرمز انطلق ${l.cloneCount === 1 ? 'مرة قبلها' : `${l.cloneCount} مرات قبلها`} اليوم: احتمال نسخة`); }
+  if (l.trackedDev) { s += 10; add('good', 'مطوّر من قائمتك', RULES.followDevs); }
+  if (l.keyword) { s += 8; add('good', `يطابق كلمتك «${l.keyword}»`); }
+  if (l.smartBuys?.length) { s += 12; add('good', `${l.smartBuys.length === 1 ? 'محفظة' : `${l.smartBuys.length} محافظ`} من قائمتك اشترت`); }
+  if (l.news) { s += 5; add('good', l.news === 'boost' ? 'المشروع بيدفع ترويج على DexScreener' : 'المشروع عمل بروفايل على DexScreener مع روابطه'); }
+
+  const m = l.market;
+  if (m) {
+    const tx = m.buysM5 + m.sellsM5;
+    if (tx >= 30 && m.buysM5 >= 1.5 * m.sellsM5) { s += 10; add('good', `طلب قوي: ${m.buysM5} شراء مقابل ${m.sellsM5} بيع بآخر 5 دقايق`); } else if (tx >= 20 && m.sellsM5 > 1.5 * m.buysM5) { s -= 10; add('warn', `البيع غالب: ${m.sellsM5} بيع مقابل ${m.buysM5} شراء بآخر 5 دقايق`); }
+    if (m.volM5 >= 5000) s += 5;
+    if (m.chgM5 > 100) add('warn', `طلعت ${Math.round(m.chgM5)}% بخمس دقايق: لا تطارد الشمعة الخضراء`);
+  }
+  if (progress >= 0.15 && progress < 0.85 && age < 30 * 60_000) { s += 6; add('good', `ماشية على منحنى الإطلاق (${Math.round(progress * 100)}% تقريباً)`); }
+  if (stage === 'stalled') { s -= 15; add('warn', 'واقفة: مرّ وقت وما في اهتمام'); }
+  if (stage === 'graduating') add('info', 'قرب التخرج كتير قنّاصين بيبيعوا: الأفضل تبيع جزء قبله وترجع تشتري هبوط ما بعده', RULES.beforeMigration);
+  if (l.migrated) { s += 5; add('good', 'تخرجت للمنصة الكبيرة (تقريباً 1% بس من الإطلاقات بيوصلوا)', RULES.fewGraduate); }
+
+  const fz = l.forensics;
+  if (fz && !fz.error && !fz.tooMany && !fz.running) {
+    const atLeast = fz.partial ? 'على الأقل ' : '';
+    if (fz.devSold) { s -= 40; add('danger', 'المطوّر باع حصته: اطلع 100%', RULES.devSellOrder); }
+    if (fz.bundlePct >= 10) { s -= 25; add('danger', `محافظ مجمّعة اشترت ${atLeast}${fz.bundlePct.toFixed(1)}% بنفس بلوك الإنشاء (${fz.bundlers} محفظة)`, RULES.bundles); } else if (fz.bundlePct >= 5) { s -= 10; add('warn', `شراء مجمّع ${atLeast}${fz.bundlePct.toFixed(1)}% بنفس بلوك الإنشاء`, RULES.bundles); }
+    if (fz.sniperPct > 15) { s -= 15; add('warn', `القنّاصون اشتروا ${atLeast}${fz.sniperPct.toFixed(1)}% بأول ${SNIPE_SLOTS} بلوكات وراح يبيعوا على المشترين`, RULES.snipers); }
+    if (fz.top10Pct >= 30) { s -= 20; add('danger', `أعلى 10 حاملين معهم ${fz.top10Pct.toFixed(1)}% (الحد 30%)`); }
+    if (!fz.devSold && !(fz.bundlePct >= 5) && !(fz.sniperPct > 15) && !(fz.top10Pct >= 30)) { s += 10; add('good', 'فحص السلسلة ما لقى بنادل ولا قنّاصين كتير ولا تركّز'); }
+  }
+
+  const score = Math.max(0, Math.min(100, Math.round(s)));
+  const danger = flags.some((x) => x.level === 'danger');
+  const verdict = danger ? 'danger' : score >= minScore ? 'promising' : score >= 50 ? 'watch' : 'weak';
+  const order = { danger: 0, warn: 1, info: 2, good: 3 };
+  flags.sort((a, b) => order[a.level] - order[b.level]);
+  return { score, verdict, flags, stage, progress };
+}
+
+// What is known against the safety rules: true passed, false failed, null not checked yet.
+export function checklist(l) {
+  const fz = l.forensics && !l.forensics.error && !l.forensics.tooMany && !l.forensics.running ? l.forensics : null;
+  const m = l.meta;
+  const hasLinks = Boolean(m?.twitter || m?.telegram || m?.website || l.market?.links?.length);
+  const dev = devBuyPct(l);
+  return [
+    { ok: l.metaStatus === 'ok' || l.market?.links?.length ? hasLinks : null, text: 'عنده تويتر أو تيليجرام أو موقع' },
+    { ok: Number.isFinite(dev) ? dev <= 5 : fz && Number.isFinite(fz.devBoughtPct) ? fz.devBoughtPct <= 5 : null, text: 'المطوّر اشترى 5% أو أقل' },
+    { ok: fz && fz.devSold !== null ? !fz.devSold : null, text: 'المطوّر ما باع' },
+    { ok: l.seen === 'created' ? l.creatorCount < 3 : null, text: 'مش مُطلِق متسلسل' },
+    { ok: l.seen === 'created' ? !(l.cloneCount >= 1) : null, text: 'مش نسخة من اسم انطلق اليوم' },
+    { ok: fz ? fz.bundlePct < 10 : null, text: 'المحافظ المجمّعة أقل من 10%' },
+    { ok: fz ? fz.sniperPct <= 15 : null, text: 'القنّاصون 15% أو أقل' },
+    { ok: fz && Number.isFinite(fz.top10Pct) ? fz.top10Pct < 30 : null, text: 'أعلى 10 حاملين أقل من 30%' },
+  ];
+}
+
+// --- plan ---------------------------------------------------------------------------
+
+// Size and the entry and exit rules for the launch's stage. Levels are worked
+// out from a price when one is given (an example, the user's entry decides).
+export function launchPlan(l, s = {}, now = 0, price = NaN) {
+  const stage = stageOf(l, now);
+  const perTrade = ((s.accountUsd || 0) * (s.memeAllocPct || 0) * (s.memePerTradePct || 0)) / 10_000;
+  const size = (perTrade * (Number.isFinite(s.launchSizePct) ? s.launchSizePct : 50)) / 100;
+  const entry = [];
+  if (stage === 'fresh' || stage === 'early') {
+    entry.push({ text: 'ادخل بس إذا الفحص نظيف: حسابات حقيقية، المطوّر 5% أو أقل، وما في بنادل ولا تركّز' });
+    entry.push({ text: 'لا تشتري الشمعة الخضراء: استنى رجعة 40-60% عن القمة المحلية مع رجوع الشراء' });
+    entry.push({ text: 'حجم صغير: أغلب الإطلاقات بتروح للصفر، وتقريباً 1% بس بيتخرجوا', rule: RULES.fewGraduate });
+  } else if (stage === 'running') {
+    entry.push({ text: 'استنى تصحيح 40-60% عن القمة المحلية مع رجوع الشراء قبل ما تدخل' });
+    entry.push({ text: 'حدّد الهدف والوقف قبل ما تضغط شراء' });
+  } else if (stage === 'graduating') {
+    entry.push({ text: 'متأخر لدخول جديد: كتير بيبيعوا عند التخرج. الأفضل تستنى هبوط ما بعد التخرج', rule: RULES.beforeMigration });
+  } else if (stage === 'migrated') {
+    entry.push({ text: 'بعد التخرج: اشتري لما يرجع السعر يختبر مستوى التخرج بعد ما ارتد', rule: RULES.migrationRetest });
+  } else {
+    entry.push({ text: 'واقفة: ما في اهتمام كافي، الأفضل تتجاهلها' });
+  }
+  const exits = [
+    { mult: 2, text: 'عند 2x بيع النص: هيك سحبت رأس مالك والباقي ببلاش', rule: RULES.half2x },
+    { mult: 4, text: 'عند 4x بيع ربع كمان، وخلّي الباقي يركب' },
+  ];
+  const stops = [
+    { text: 'إذا باع المطوّر أو المحافظ الكبيرة: اطلع 100% فوراً', rule: RULES.devSellOrder },
+    { text: 'وقف الخسارة −30% من سعر دخولك (الشائع بين −15% و−30%)' },
+  ];
+  if (stage !== 'migrated' && stage !== 'stalled') stops.push({ text: 'قرب التخرج (حوالي 90% من المنحنى): بيع جزء قبل ما يبيع القنّاصون', rule: RULES.beforeMigration });
+  const levels = price > 0 ? { entry: price, x2: price * 2, x4: price * 4, stop: price * 0.7 } : null;
+  return { stage, perTrade, size, entry, exits, stops, levels };
+}
+
+// --- news (DexScreener profiles and boosts) -------------------------------------
+
+export function mergeNews(list, items, kind, at, max = 60) {
+  const have = new Set(list.map((n) => n.key));
+  const fresh = [];
+  for (const it of Array.isArray(items) ? items : []) {
+    if (it?.chainId !== 'solana' || !isAddress(it.tokenAddress)) continue;
+    const key = `${kind}:${it.tokenAddress}`;
+    if (have.has(key)) continue;
+    have.add(key);
+    const links = [];
+    for (const x of it.links || []) { const url = safeUrl(x?.url); if (url) links.push({ type: str(x.type || x.label, 20) || 'link', url }); }
+    fresh.push({ key, kind, mint: it.tokenAddress, description: str(it.description, 300), links, icon: safeUrl(it.icon), url: safeUrl(it.url), amount: num(it.totalAmount), at });
+  }
+  list.unshift(...fresh);
+  if (list.length > max) list.length = max;
+  return fresh;
+}
