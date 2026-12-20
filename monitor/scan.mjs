@@ -7,22 +7,31 @@
 //   node monitor/scan.mjs --dry-run               print messages instead of sending
 //   node monitor/scan.mjs --dry-run --fixtures    offline run on test data
 //
+// Besides new signals it reports the result of every signal it sent (followed as
+// a paper trade), sends a daily digest, and watches the positions of HL_ADDRESS.
+//
 // Secrets come from the environment only: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 // (optional: otherwise the first private chat that messages the bot is kept),
-// NTFY_TOPIC (optional). APP_URL overrides the app link in messages.
+// NTFY_TOPIC (optional), HL_ADDRESS (optional: your Phantom EVM address, read
+// only). APP_URL overrides the app link in messages.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanPerps } from '../docs/js/engines/perps.js';
 import { scanMemes } from '../docs/js/engines/memes.js';
 import { setFetch, relaxLimits } from '../docs/js/data/http.js';
+import { account, openOrders, mids, candles } from '../docs/js/data/hyperliquid.js';
+import { advanceTrades } from '../docs/js/engines/paper.js';
+import { trackDelivered, collectOutcomes, settleOutcomes, digestDue, digestKey, digestMessage, positionAlerts } from './watch.mjs';
 import { strategyById, tfLabel } from '../docs/js/ta/strategies.js';
 import * as f from '../docs/js/ui/format.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const QUALITY_RANK = { weak: 0, medium: 1, strong: 2 };
 const SEEN_DAYS = 4;
-const MAX_PER_RUN = 8;
+const MAX_PER_RUN = 12;
+const SEND_GAP_MS = 1100; // Telegram allows about one message a second to one chat
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function loadConfig() {
   return JSON.parse(readFileSync(resolve(here, 'config.json'), 'utf8'));
@@ -74,6 +83,8 @@ export function memeMessage(r, url) {
   ].filter(Boolean).join('\n');
 }
 
+export const perpKey = (r) => `perp|${r.coin}|${r.signal.strategy}|${r.signal.time}`;
+
 // New perp signals and meme entries not sent before. Read-only: the caller marks
 // what was actually delivered, so a failed send is retried on the next run.
 export function collectMessages({ perps, memes, config, state, url, now = Date.now() }) {
@@ -83,7 +94,7 @@ export function collectMessages({ perps, memes, config, state, url, now = Date.n
     const s = r.signal;
     if (!s || s.status !== 'valid' || !r.plan) continue;
     if ((QUALITY_RANK[r.quality] ?? 0) < (QUALITY_RANK[config.minQuality] ?? 1)) continue;
-    const key = `perp|${r.coin}|${s.strategy}|${s.time}`;
+    const key = perpKey(r);
     if (!seen[key]) out.push({ key, text: perpMessage(r, url) });
   }
   for (const r of memes?.rows || []) {
@@ -146,6 +157,8 @@ async function main(argv) {
     relaxLimits();
     setFetch(globalThis.createMockFetch());
   }
+  const now = Date.now();
+  const url = appUrl();
   const state = fixtures ? { seen: {} } : loadState(stateFile);
   let perps = null;
   let memes = null;
@@ -157,20 +170,55 @@ async function main(argv) {
       memes = await scanMemes({ settings: config.memes, onProgress: (m) => console.log(m) });
     } catch (e) { console.warn('meme scan failed:', e.message); }
   }
-  const items = collectMessages({ perps, memes, config, state, url: appUrl() });
+  if (!perps && !memes) process.exitCode = 1;
+  // Earlier signals walk forward first, so a finished one is reported in this run.
+  if (state.tracked?.length) {
+    try { await advanceTrades(state.tracked, { now, fetchCandles: candles }); } catch (e) { console.warn('follow-up failed:', e.message); }
+  }
+
+  // Order matters when a run has more than MAX_PER_RUN messages: risk first.
+  const items = [];
+  let positions = null;
+  const address = (process.env.HL_ADDRESS || (fixtures ? '0x' + '1'.repeat(40) : '')).trim();
+  if (address && !/^0x[0-9a-fA-F]{40}$/.test(address)) console.warn('HL_ADDRESS is not a 0x address: positions skipped.');
+  else if (address) {
+    try {
+      const [acc, orders, px] = await Promise.all([account(address), openOrders(address), mids()]);
+      const analyses = Object.fromEntries((perps?.results || []).map((r) => [r.coin, r]));
+      positions = positionAlerts({ account: acc, orders, mids: px, prev: state.pos, seen: state.seen || {}, now, config: config.positions, url, analyses });
+      items.push(...positions.items);
+    } catch (e) { console.warn('positions check failed:', e.message); }
+  }
+  items.push(...collectMessages({ perps, memes, config, state, url, now }));
+  items.push(...collectOutcomes(state, url));
+  if (perps && (fixtures || digestDue(state, now, config.digestHourUtc))) {
+    items.push({ key: digestKey(now), text: digestMessage({ perps, state, now, url }) });
+  }
   console.log(`${items.length} new message(s)`);
+
   const delivered = [];
+  const keysOf = (it) => [it.key, ...(it.extraKeys || [])];
   if (dry) {
     for (const it of items) console.log(`---\n${it.text}`);
   } else if (!process.env.TELEGRAM_BOT_TOKEN && !process.env.NTFY_TOPIC) {
     console.warn('No TELEGRAM_BOT_TOKEN or NTFY_TOPIC set: nothing sent.');
-    delivered.push(...items.map((it) => it.key));
+    for (const it of items) delivered.push(...keysOf(it));
   } else {
-    for (const it of items.slice(0, MAX_PER_RUN)) if (await deliver(it.text, state)) delivered.push(it.key);
+    for (const [k, it] of items.slice(0, MAX_PER_RUN).entries()) {
+      if (k) await sleep(SEND_GAP_MS);
+      if (await deliver(it.text, state)) delivered.push(...keysOf(it));
+    }
   }
-  markSeen(state, delivered);
+  if (dry) return;
+  markSeen(state, delivered, now);
+  // Every signal that went out is followed as a paper trade, so it gets a result.
+  const sent = new Set(delivered);
+  trackDelivered(state, (perps?.results || []).filter((r) => r.signal && sent.has(perpKey(r))), now);
+  settleOutcomes(state, delivered);
+  // The positions snapshot moves on only once its messages went out, so an
+  // opened or closed position is announced again if sending failed.
+  if (positions && positions.items.every((it) => sent.has(it.key))) state.pos = positions.snapshot;
   if (!fixtures) saveState(stateFile, state);
-  if (!perps && !memes) process.exitCode = 1;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -1,6 +1,6 @@
 // Service worker: keeps the app shell offline and opens the right screen when
 // a notification is tapped. Market data is never cached here (always live).
-const VERSION = 'moner-2026-12-20-1';
+const VERSION = 'moner-2026-12-20-2';
 const SHELL = [
   './',
   'index.html',
@@ -24,6 +24,7 @@ const SHELL = [
   'js/state.js',
   'js/store.js',
   'js/monitor.js',
+  'js/paperbook.js',
   'js/data/http.js',
   'js/data/hyperliquid.js',
   'js/data/solana.js',
@@ -31,10 +32,14 @@ const SHELL = [
   'js/engines/memeSafety.js',
   'js/engines/memes.js',
   'js/engines/perps.js',
+  'js/engines/positions.js',
+  'js/engines/paper.js',
+  'js/engines/context.js',
   'js/ta/backtest.js',
   'js/ta/indicators.js',
   'js/ta/mtf.js',
   'js/ta/risk.js',
+  'js/ta/robust.js',
   'js/ta/strategies.js',
   'js/ta/structure.js',
   'js/ui/bus.js',
@@ -49,6 +54,8 @@ const SHELL = [
   'js/views/more.js',
   'js/views/perp.js',
   'js/views/perps.js',
+  'js/views/positions.js',
+  'js/views/paper.js',
   'js/views/tools.js',
 ];
 

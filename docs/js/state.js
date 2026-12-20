@@ -5,6 +5,7 @@ import { scanPerps } from './engines/perps.js';
 import { scanMemes, MEME_DEFAULTS } from './engines/memes.js';
 import { fearGreed } from './data/solana.js';
 import { account } from './data/hyperliquid.js';
+import { autoTrack, advancePaper } from './paperbook.js';
 
 const CACHE = 'moner:cache:v1';
 
@@ -66,6 +67,8 @@ export async function runPerps() {
     const r = await scanPerps({ settings: perpSettings(), watch, onProgress: (progress) => set({ progress }) });
     set({ perps: r, perpsBusy: false, progress: '' });
     persist();
+    autoTrack(r);
+    advancePaper().then((changed) => changed && set({ paperAt: Date.now() })).catch(() => {});
   } catch (e) {
     set({ perpsBusy: false, perpsError: e.message || 'تعذّر الفحص', progress: '' });
   }

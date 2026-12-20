@@ -8,6 +8,9 @@ import { positionSize, fundingCost } from '../ta/risk.js';
 import { perpChart, equityChart } from '../ui/chart.js';
 import { sidePill, stamp, evidenceLine, trendWord, progressLine, errorNote, disclaimer } from '../ui/parts.js';
 import { rerender, currentHash } from '../ui/bus.js';
+import { robustness } from '../ta/robust.js';
+import { apr } from '../engines/context.js';
+import { trackPaper, isTracked } from '../paperbook.js';
 
 let v = { coin: null };
 let charts = [];
@@ -111,6 +114,73 @@ function tradesTable(d) {
     </table></div>`;
 }
 
+let rb = { key: null, val: null };
+const VERDICT_AR = {
+  steady: 'الأفضلية ظاهرة بكل فترات التاريخ المختبر.',
+  mostly: 'الأفضلية ظاهرة بأغلب الفترات.',
+  patchy: 'متقلبة: الربح جاي من فترة وحدة تقريباً، فلا تعتمد عليها كتير.',
+  thin: 'الصفقات قليلة لنحكم على الثبات.',
+};
+
+function robustPanel(d) {
+  const e = d.evals[v.strat];
+  if (!e?.trades?.length) return '';
+  const key = `${d.coin}|${v.strat}|${db.settings.riskPct}|${d.lastClose}`;
+  if (rb.key !== key) rb = { key, val: robustness(e, { from: Math.min(250, Math.floor(d.ctx.n * 0.25)), to: d.ctx.n, riskPct: db.settings.riskPct }) };
+  const r = rb.val;
+  const mc = r.mc;
+  return html`
+    <h3>هل النتيجة ثابتة؟</h3>
+    <div class="folds">${r.folds.map((x, k) => html`<div class="${x.n ? (x.expectancyR > 0 ? 'pos' : 'neg') : ''}"><span class="fine">الربع ${k + 1}</span><b class="num">${x.n ? f.r(x.expectancyR) : '—'}</b><span class="fine">${x.n ? f.count(x.n, f.TRADES) : "بلا صفقات"}</span></div>`)}</div>
+    <p class="fine">قسمنا التاريخ المختبر لأربع فترات متساوية. ${VERDICT_AR[r.verdict]}</p>
+    ${mc ? html`<dl class="kv panel">
+      <dt>المحاكاة</dt><dd>${mc.runs} ترتيب عشوائي لنفس الـ${f.count(mc.n, f.TRADES)}، بمخاطرة ${mc.riskPct}% من الرصيد للصفقة</dd>
+      <dt>أقصى تراجع: عادةً / بأسوأ 5%</dt><dd class="num">${mc.maxDdPct.p50.toFixed(1)}% / ${mc.maxDdPct.p95.toFixed(1)}%</dd>
+      <dt>الرصيد بعد ${f.count(mc.n, f.TRADES)}</dt><dd>عادةً <span class="num">${f.pct(mc.finalPct.p50, 1)}</span>، وبـ 90% من الحالات بين <span class="num">${f.pct(mc.finalPct.p5, 1)}</span> و<span class="num">${f.pct(mc.finalPct.p95, 1)}</span></dd>
+      <dt>احتمال تنتهي خسران</dt><dd class="num">${Math.round(mc.probLoss)}%</dd>
+      <dt>احتمال تراجع ${mc.ruinPct}%</dt><dd class="num ${mc.probRuin >= 5 ? 'short-t' : ''}">${mc.probRuin.toFixed(1)}%</dd>
+    </dl>
+    <p class="fine">الأرقام بتفترض إنه المستقبل بيشبه الماضي، وهو غالباً أصعب. إذا «أسوأ 5%» كبير عليك، نزّل المخاطرة للصفقة وشوف كيف بيتغير.</p>` : ''}`;
+}
+
+const VENUE_AR = { HlPerp: 'Hyperliquid (Phantom)', BinPerp: 'Binance', BybitPerp: 'Bybit' };
+const hourLabel = (h) => `${String(h).padStart(2, '0')}:00`;
+
+function crowdText(cr) {
+  const side = cr.side === 'long' ? 'الشراء (اللونغ)' : 'البيع (الشورت)';
+  const payer = cr.side === 'long' ? 'الشاري' : 'البايع';
+  const where = cr.confirmed ? ' وعلى Binance وBybit كمان' : cr.hlOnly ? '، بس المنصات الثانية طبيعية، يعني الزحمة على Hyperliquid لحالها' : '';
+  const week = cr.persistent ? ' وهالشي مستمر من أسبوع.' : '';
+  const risk = cr.side === 'long' ? 'أي هبوط مفاجئ ممكن يصفّي ناس كتير ويسرّع النزول.' : 'أي صعود مفاجئ ممكن يصفّي ناس كتير ويسرّع الطلوع.';
+  return `جهة ${side} مزدحمة: ${payer} بيدفع ${Math.abs(cr.apr).toFixed(0)}% سنوياً على Hyperliquid${where}.${week} ${risk}`;
+}
+
+function contextPanel(d) {
+  const c = d.context;
+  if (!c) return '';
+  const cr = c.crowd;
+  const p = d.plan;
+  const h = c.hours;
+  return html`
+    <h2>التمويل والازدحام</h2>
+    ${cr?.side ? html`<div class="note ${cr.level === 'extreme' ? 'danger' : ''}">${crowdText(cr)}</div>` : html`<p class="fine">التمويل طبيعي: ما في جهة مزدحمة بشكل واضح على ${d.coin}.</p>`}
+    ${cr?.side && p && p.side === cr.side && Number.isFinite(p.funding8h) ? html`<div class="note">خطتك مع الجهة المزدحمة. التمويل على حجم الخطة حوالي ${f.money(Math.abs(p.funding8h))} كل 8 ساعات، وإذا انقلب السوق بيكون الخروج زحمة.</div>` : ''}
+    ${c.venues.length ? html`<div class="tbl-wrap"><table class="tbl"><thead><tr><th>المنصة</th><th>التمويل بالساعة</th><th>سنوياً</th></tr></thead><tbody>
+      ${c.venues.map((x) => html`<tr><td>${VENUE_AR[x.venue] || x.venue}</td><td class="num">${(x.hourly * 100).toFixed(4)}%</td><td class="num ${x.hourly > 0 ? 'short-t' : 'long-t'}">${apr(x.hourly).toFixed(1)}%</td></tr>`)}
+    </tbody></table></div>
+    <p class="fine">موجب يعني الشاري بيدفع للبايع، وسالب العكس. تمويل Binance وBybit محوّل لمعدل بالساعة للمقارنة.</p>` : ''}
+    ${c.funding ? html`<p class="fine">متوسط التمويل على Hyperliquid آخر 7 أيام ${apr(c.funding.avg7d).toFixed(1)}% سنوياً، وآخر 24 ساعة ${Number.isFinite(c.funding.avg24h) ? apr(c.funding.avg24h).toFixed(1) : '—'}%. الشاري دفع بـ ${Math.round(c.funding.positiveShare * 100)}% من الساعات.</p>` : ''}
+    ${c.book ? html`<h2>عمق دفتر الأوامر</h2>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>ضمن</th><th>طلبات شراء</th><th>عروض بيع</th><th>الميزان</th></tr></thead><tbody>
+        ${c.book.bands.filter((b) => b.pct === 0.5 || b.pct <= c.book.reachPct + 0.01).map((b) => html`<tr><td class="num">±${b.pct}%</td><td class="num">${f.usd(b.bid)}</td><td class="num">${f.usd(b.ask)}</td><td class="${b.imbalance > 0.1 ? 'long-t' : b.imbalance < -0.1 ? 'short-t' : ''}">${b.imbalance > 0.1 ? 'شراء أقوى' : b.imbalance < -0.1 ? 'بيع أقوى' : 'متوازن'}</td></tr>`)}
+      </tbody></table></div>
+      ${c.book.walls.length ? html`<ul class="advice">${c.book.walls.map((w) => html`<li class="watch">جدار ${w.side === 'bid' ? 'شراء' : 'بيع'} عند <span class="num">${f.price(w.px)}</span> (<span class="num">${f.usd(w.usd)}</span>، <span class="num">${f.pct(w.distPct, 2)}</span>). ${w.side === 'bid' ? 'ممكن يوقف الهبوط مؤقتاً' : 'ممكن يوقف الصعود مؤقتاً'}، بس الجدران أحياناً بتنسحب.</li>`)}</ul>` : ''}` : ''}
+    ${h ? html`<h2>أنشط الساعات</h2>
+      <div class="hours" role="img" aria-label="متوسط حركة الشمعة حسب الساعة">${h.hours.map((x) => html`<span class="${h.busiest.includes(x.h) ? 'top' : ''}" style="height:${x.range ? Math.max(4, Math.round((x.range / h.maxRange) * 100)) : 0}%" title="${hourLabel(x.h)}"></span>`)}</div>
+      <div class="hours-axis"><span>00</span><span>06</span><span>12</span><span>18</span><span>23</span></div>
+      <p class="fine">بتوقيت جهازك، آخر ${h.days} يوم. الأنشط: <span class="num">${h.busiest.map(hourLabel).join('، ')}</span>. الأهدأ: <span class="num">${h.quietest.map(hourLabel).join('، ')}</span>. وقت النشاط الأهداف بتنضرب أسرع، بس الانزلاق والفتايل أكبر.</p>` : ''}`;
+}
+
 export function render({ coin }) {
   if (v.coin !== coin) load(coin);
   const back = html`<a class="btn" href="#/perps">كل الأسواق</a>`;
@@ -156,6 +226,7 @@ export function render({ coin }) {
         <button class="btn primary" data-act="copy-perp">انسخ الخطة</button>
         <button class="btn" data-act="watch-perp">راقب الصفقة</button>
         <button class="btn" data-act="journal-perp">سجّل في الدفتر</button>
+        <button class="btn" data-act="paper-perp">${isTracked(d) ? 'متتبَّعة تجريبياً ✓' : 'تتبّع تجريبياً'}</button>
       </div>` : html`
       <div class="note calm">لا توجد إشارة صالحة الآن على ${d.coin}. ${s ? `آخر إشارة (${strat?.name}) ${f.STATUS_AR[s.status]}.` : 'الاستراتيجيات الرابحة تاريخياً على هذا السوق لم تعطِ إشارة جديدة.'}</div>`}
 
@@ -188,6 +259,7 @@ export function render({ coin }) {
       <dt>الفائدة المفتوحة</dt><dd class="num">${f.usd(m.openInterest * d.price)}</dd>
       ${d.book ? html`<dt>دفتر الأوامر</dt><dd>${d.book.imbalance > 0.1 ? 'ضغط شراء' : d.book.imbalance < -0.1 ? 'ضغط بيع' : 'متوازن'} <span class="fine num">(${(d.book.imbalance * 100).toFixed(0)}%، الفرق ${d.book.spreadPct?.toFixed(3)}%)</span></dd>` : ''}
     </dl>
+    ${contextPanel(d)}
 
     <h2>الاختبار التاريخي على ${d.coin}</h2>
     <p class="fine">كل استراتيجية اختُبرت على ${d.ctx.n} شمعة من تاريخ هذا السوق: الدخول من افتتاح الشمعة التالية، الوقف قبل الهدف إذا لمسهما معاً، ورسوم Phantom على الدخول والخروج. «آخر 30%» تبين إن كانت ما زالت تعمل مؤخراً.</p>
@@ -197,6 +269,7 @@ export function render({ coin }) {
     </div>
     <p class="fine">${strategyById(v.strat)?.about}</p>
     <div class="chart-box"><div class="chart small" id="eq-chart" role="img" aria-label="منحنى النتائج التراكمية بالـ R"></div></div>
+    ${robustPanel(d)}
     ${tradesTable(d)}
     <div class="btn-row">
       <a class="btn" href="${phantomLink(d.coin)}" target="_blank" rel="noopener noreferrer">افتح ${d.coin} في Phantom</a>
@@ -271,6 +344,14 @@ export const actions = {
       strategy: d.signal.strategy, label: `${d.coin} ${f.SIDE_AR[d.plan.side]}`,
     });
     toast('أُضيفت للمراقبة. فعّل المراقبة من صفحة التنبيهات.', 'ok');
+  },
+  'paper-perp': () => {
+    const d = v.data;
+    if (!d?.plan) return;
+    if (isTracked(d)) { toast('هالإشارة متتبَّعة تجريبياً من قبل', 'info'); return; }
+    trackPaper(d);
+    toast('أُضيفت للتداول التجريبي', 'ok');
+    rerender();
   },
   'journal-perp': () => {
     const d = v.data;

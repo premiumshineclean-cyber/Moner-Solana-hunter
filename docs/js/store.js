@@ -31,7 +31,15 @@ export const DEFAULT_SETTINGS = {
   solAddress: '',
   evmAddress: '',
   liqAlertPct: 2,
+  paperAuto: true,
 };
+
+// A paper trade read back from storage or a backup must have the fields the
+// paper engine works with, or it is dropped.
+function isPaper(t) {
+  return Boolean(t && typeof t === 'object' && typeof t.id === 'string' && typeof t.coin === 'string' && (t.side === 'long' || t.side === 'short')
+    && [t.entry, t.stop, t.curStop, t.target, t.cursor].every(Number.isFinite) && Array.isArray(t.targets) && t.targets.every(Number.isFinite));
+}
 
 function load() {
   try {
@@ -43,9 +51,10 @@ function load() {
       manual: d.manual && typeof d.manual === 'object' ? d.manual : {},
       seenSignals: d.seenSignals && typeof d.seenSignals === 'object' ? d.seenSignals : {},
       posFired: d.posFired && typeof d.posFired === 'object' ? d.posFired : {},
+      paper: Array.isArray(d.paper) ? d.paper.filter(isPaper) : [],
     };
   } catch {
-    return { settings: { ...DEFAULT_SETTINGS }, watch: [], journal: [], manual: {}, seenSignals: {}, posFired: {} };
+    return { settings: { ...DEFAULT_SETTINGS }, watch: [], journal: [], manual: {}, seenSignals: {}, posFired: {}, paper: [] };
   }
 }
 
@@ -129,6 +138,7 @@ export function importData(text) {
   db.watch = Array.isArray(d.watch) ? d.watch : [];
   db.journal = Array.isArray(d.journal) ? d.journal : [];
   db.manual = d.manual && typeof d.manual === 'object' ? d.manual : {};
+  db.paper = Array.isArray(d.paper) ? d.paper.filter(isPaper) : [];
   save();
 }
 

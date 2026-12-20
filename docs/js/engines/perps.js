@@ -3,7 +3,8 @@
 // history (fees included) → only strategies with an edge may signal → plan
 // with stop, targets, the highest leverage that keeps liquidation 1.5x beyond
 // the stop, position size and funding cost.
-import { markets, candles as fetchCandles, book } from '../data/hyperliquid.js';
+import { markets, candles as fetchCandles, book, predictedFundings, fundingHistory } from '../data/hyperliquid.js';
+import { fundingSummary, crowding, bookContext, hourlyProfile } from './context.js';
 import { cached } from '../data/http.js';
 import { buildContext, STRATEGIES, activeSignal, htfBias } from '../ta/strategies.js';
 import { evaluateStrategy } from '../ta/backtest.js';
@@ -192,5 +193,20 @@ export async function marketDetail(coin, settings = {}) {
     const ask = depth(b.asks);
     r.book = { bid, ask, imbalance: bid + ask > 0 ? (bid - ask) / (bid + ask) : 0, spreadPct: b.bids[0] && b.asks[0] ? ((b.asks[0].px - b.bids[0].px) / b.bids[0].px) * 100 : null };
   } catch { r.book = null; }
+  // Context is optional: each source may fail on its own without hiding the rest.
+  const [pf, fh, deep] = await Promise.all([
+    predictedFundings().catch(() => null),
+    fundingHistory(coin, 7).catch(() => null),
+    book(coin, 4).catch(() => null),
+  ]);
+  const venues = pf?.[coin] || [];
+  const funding = fh?.length ? fundingSummary(fh) : null;
+  r.context = {
+    venues,
+    funding,
+    crowd: crowding({ hlHourly: m.funding, venues, avg7d: funding?.avg7d ?? null, premium: m.premium }),
+    book: deep ? bookContext(deep, r.price) : null,
+    hours: hourlyProfile(candles, { tzOffsetMin: -new Date().getTimezoneOffset() }),
+  };
   return r;
 }

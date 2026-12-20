@@ -113,6 +113,15 @@ def main():
         page.wait_for_selector("#perp-chart canvas", timeout=30000)
         check("perp chart drawn", page.locator("#perp-chart canvas").count() > 0)
         check("backtest table", page.locator(".tbl tbody tr").count() >= 4)
+        check("tables keep their columns", page.evaluate("() => [...document.querySelectorAll('table td, table th')].every((c) => getComputedStyle(c).display === 'table-cell')"))
+        check("robustness folds", page.locator(".folds div").count() == 4)
+        check("funding on three venues", "Binance" in page.inner_text("main"))
+        check("active hours bars", page.locator(".hours span").count() == 24)
+        paper_btn = page.locator("[data-act=paper-perp]")
+        if paper_btn.count():
+            if paper_btn.inner_text().strip() == "تتبّع تجريبياً":
+                paper_btn.click()
+            check("signal tracked on paper", "متتبَّعة تجريبياً" in paper_btn.inner_text())
         if page.locator("#lev").count():
             page.fill("#lev", "5")
             page.dispatch_event("#lev", "input")
@@ -162,6 +171,24 @@ def main():
         page.dispatch_event("#sol", "change")
         page.wait_for_selector("text=SOL", timeout=10000)
         shot("09-wallet")
+
+        page.goto(base + "#/positions")
+        page.wait_for_selector("h1:has-text('مراكزي')")
+        page.wait_for_selector(".lvl", timeout=30000)
+        main_text = page.inner_text("main")
+        check("position without stop is flagged", "ما في وقف خسارة" in main_text)
+        check("real results from fills", page.locator(".meter").count() >= 1 and "صفقات مغلقة" in main_text)
+        shot("11-positions")
+        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        shot("12-positions-results")
+
+        page.goto(base + "#/paper")
+        page.wait_for_selector("h1:has-text('التداول التجريبي')")
+        paper_n = page.evaluate("() => (JSON.parse(localStorage.getItem('moner:v1')).paper || []).length")
+        check("signals logged as paper trades", paper_n >= 2)
+        page.click("[data-act=paper-advance]")
+        page.wait_for_timeout(500)
+        shot("13-paper")
 
         for route, title in [
             ("#/journal", "دفتر الصفقات"),

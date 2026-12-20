@@ -1,6 +1,11 @@
 {
   "minQuality": "medium",
   "memeLevels": ["passed", "caution"],
+  "digestHourUtc": 6,
+  "positions": {
+    "liqAlertPct": 3,
+    "remindHours": 2
+  },
   "perps": {
     "tf": "1h",
     "top": 20,

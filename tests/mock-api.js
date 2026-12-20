@@ -150,8 +150,42 @@
       const lv = (dir) => Array.from({ length: 20 }, (_, k) => ({ px: String(px * (1 + dir * (k + 1) * 0.0002)), sz: String(dir < 0 ? 3 + k * 0.1 : 2 + k * 0.1), n: 3 }));
       return { coin: body.coin, time: now, levels: [lv(-1), lv(1)] };
     }
+    // The account holds a 20x BTC long opened just under the mock market price, so the
+    // advisor sees the same price the rest of the app does.
+    const btcMark = () => coinCandles('BTC', '1h', now - 36e5 * 3, now).at(-1).c;
+    const btcEntry = () => Math.round(btcMark() * 0.985);
     if (body.type === 'clearinghouseState') {
-      return { marginSummary: { accountValue: '1250.5' }, withdrawable: '400.1', assetPositions: [{ type: 'oneWay', position: { coin: 'BTC', szi: '0.01', entryPx: '94000', liquidationPx: '91800', leverage: { type: 'isolated', value: 20 }, marginUsed: '47', positionValue: '950', unrealizedPnl: '10', returnOnEquity: '0.2', cumFunding: { sinceOpen: '0.4' } } }] };
+      const mark = btcMark();
+      const entry = btcEntry();
+      const value = 0.01 * mark;
+      const upnl = 0.01 * (mark - entry);
+      return { marginSummary: { accountValue: '1250.5' }, withdrawable: '400.1', assetPositions: [{ type: 'oneWay', position: { coin: 'BTC', szi: '0.01', entryPx: String(entry), liquidationPx: String(Math.round(entry * 0.9625)), leverage: { type: 'isolated', value: 20 }, marginUsed: (value / 20).toFixed(2), positionValue: value.toFixed(2), unrealizedPnl: upnl.toFixed(2), returnOnEquity: (upnl / (value / 20)).toFixed(4), cumFunding: { sinceOpen: '0.4' } } }] };
+    }
+    if (body.type === 'frontendOpenOrders') {
+      return [{ coin: 'BTC', side: 'A', limitPx: String(Math.round(btcEntry() * 1.05)), sz: '0.01', oid: 11, timestamp: now - 36e5, triggerCondition: 'N/A', isTrigger: false, triggerPx: '0.0', orderType: 'Limit', reduceOnly: true, isPositionTpsl: false, origSz: '0.01', tif: 'Gtc' }];
+    }
+    if (body.type === 'userFills') {
+      const d = 864e5;
+      const f = (coin, side, px, sz, start, pnl, t) => ({ coin, side, px: String(px), sz: String(sz), startPosition: String(start), closedPnl: String(pnl), fee: String((px * sz * 0.00045).toFixed(4)), builderFee: String((px * sz * 0.0005).toFixed(4)), time: now - t, tid: t, oid: t, dir: '', crossed: true, feeToken: 'USDC', hash: '0x' });
+      return [
+        f('ETH', 'B', 3000, 1, 0, 0, 9 * d), f('ETH', 'A', 3100, 1, 1, 100, 8.9 * d),
+        f('SOL', 'A', 150, 10, 0, 0, 8 * d), f('SOL', 'B', 155, 10, -10, -50, 7.8 * d),
+        f('ETH', 'B', 3050, 1, 0, 0, 6 * d), f('ETH', 'A', 3000, 1, 1, -50, 5.9 * d),
+        f('SOL', 'B', 140, 10, 0, 0, 5 * d), f('SOL', 'A', 152, 10, 10, 120, 4.5 * d),
+        f('SOL', 'A', 151, 10, 0, 0, 3 * d), f('SOL', 'B', 154, 10, -10, -30, 2.9 * d),
+        f('BTC', 'B', btcEntry(), 0.01, 0, 0, 0.5 * d),
+        f('@107', 'B', 1, 5, 0, 0, 0.4 * d),
+      ];
+    }
+    if (body.type === 'predictedFundings') {
+      return COINS.map((c, k) => [c.name, [
+        ['BinPerp', { fundingRate: String(0.0001 + k * 0.00002), nextFundingTime: now + 36e5, fundingIntervalHours: 8 }],
+        ['HlPerp', { fundingRate: String(c.name === 'BTC' ? 0.0000125 : -0.000004), nextFundingTime: now + 6e5, fundingIntervalHours: 1 }],
+        k % 3 ? ['BybitPerp', { fundingRate: '0.00008', nextFundingTime: now + 36e5, fundingIntervalHours: 8 }] : null,
+      ].filter(Boolean)]);
+    }
+    if (body.type === 'fundingHistory') {
+      return Array.from({ length: 168 }, (_, k) => ({ coin: body.coin, fundingRate: String(0.0000125 * (1 + Math.sin(k / 9))), premium: '0.0001', time: now - (168 - k) * 36e5 }));
     }
     if (body.type === 'allMids') return Object.fromEntries(COINS.map((c) => [c.name, String(coinCandles(c.name, '1h', now - 36e5 * 3, now).at(-1).c)]));
     return null;

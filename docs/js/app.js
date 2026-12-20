@@ -14,6 +14,8 @@ import * as meme from './views/meme.js';
 import * as alerts from './views/alerts.js';
 import * as more from './views/more.js';
 import * as tools from './views/tools.js';
+import * as positions from './views/positions.js';
+import * as paper from './views/paper.js';
 
 const view = (render, extra = {}) => ({ render, ...extra });
 const ROUTES = [
@@ -29,6 +31,8 @@ const ROUTES = [
   { re: /^#\/guide$/, tab: 'more', mod: view(more.renderGuide), name: 'guide' },
   { re: /^#\/wallet$/, tab: 'more', mod: view(tools.renderWallet, { actions: tools.actions, changes: tools.changes }), name: 'wallet' },
   { re: /^#\/journal$/, tab: 'more', mod: view(tools.renderJournal, { actions: tools.actions, changes: tools.changes }), name: 'journal' },
+  { re: /^#\/positions$/, tab: 'more', mod: positions, name: 'positions' },
+  { re: /^#\/paper$/, tab: 'more', mod: paper, name: 'paper' },
   { re: /^#\/calc$/, tab: 'more', mod: view(tools.renderCalc, { inputs: tools.inputs, changes: { ...more.changes, ...tools.changes } }), name: 'calc' },
 ];
 

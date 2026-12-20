@@ -46,6 +46,7 @@ export function render() {
 
     ${pos.length ? html`
       <h2>مراكزك المفتوحة</h2>
+      <p class="fine"><a href="#/positions">نصيحة لكل مركز: الوقف، التصفية، ومتى تحمي الربح ‹</a></p>
       <ul class="rows">${pos.map((p) => {
         const mark = results.find((r) => r.coin === p.coin)?.price;
         const dist = Number.isFinite(mark) && p.liquidationPx > 0 ? (Math.abs(mark - p.liquidationPx) / mark) * 100 : null;
