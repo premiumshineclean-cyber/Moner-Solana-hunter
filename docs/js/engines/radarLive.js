@@ -3,7 +3,7 @@
 // Used by the app (radarRuntime.js) and by the always-on watcher (monitor/live.mjs).
 import { fetchJSON } from '../data/http.js';
 import { openStream } from '../data/pumpportal.js';
-import { launchForensics, walletBuys } from '../data/chain.js';
+import { launchForensics, walletBuys, earlySignatures } from '../data/chain.js';
 import * as R from './radar.js';
 
 const DS = 'https://api.dexscreener.com';
@@ -11,7 +11,11 @@ const KEEP = 400;
 const META_WINDOW_MS = 10 * 60_000;
 const AUTO_CHECK_MS = 30 * 60_000;
 
-export function createRadar({ getSettings, onChange = () => {}, onAlert = () => {}, history = null, now = () => Date.now(), timers = globalThis, throttleMs = 1000 } = {}) {
+// How long after its creation a launch's first blocks are read: its creation
+// slot and the next three are confirmed by then, and few trades have followed.
+const EARLY_READ_MS = 12_000;
+
+export function createRadar({ getSettings, onChange = () => {}, onAlert = () => {}, history = null, now = () => Date.now(), timers = globalThis, throttleMs = 1000, earlyMs = EARLY_READ_MS } = {}) {
   const launches = new Map();
   let hist = R.loadHistory(history?.load?.());
   const news = [];
@@ -28,6 +32,7 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
   let stream = null;
   let loops = [];
   let kicks = [];
+  const earlyTimers = new Set();
   let changeTimer = null;
   const settings = () => {
     const s = getSettings() || {};
@@ -117,6 +122,22 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
     else if (l.keyword) alert(l, 'kw', `🔔 عملة جديدة بكلمتك «${l.keyword}»: ${l.symbol}`, `${l.name} — لحظة الإنشاء.`, 'info');
     const plausible = !(R.devBuyPct(l) > 20) && l.creatorCount < 3;
     if (l.uri && (l.trackedDev || l.keyword || plausible)) queueMeta(l);
+    if (l.trackedDev || l.keyword || plausible) readEarly(l);
+  }
+
+  // A launch's first blocks, read a few seconds after it is created while it
+  // still has few trades. A promising launch is usually checked later, when it
+  // has thousands, too many to page back to its creation; the check uses this.
+  function readEarly(l) {
+    const id = timers.setTimeout(async () => {
+      earlyTimers.delete(id);
+      if (launches.get(l.mint) !== l || l.earlySigs) return;
+      try {
+        const r = await earlySignatures(l.mint, { creation: l.signature, rpcUrl: settings().rpcUrl });
+        if (r.complete) l.earlySigs = r.early;
+      } catch { /* the check falls back to paging through the history */ }
+    }, earlyMs);
+    earlyTimers.add(id);
   }
 
   function migrate(ev) {
@@ -265,7 +286,11 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
     checkBusy = true;
     const { l, done } = job;
     try {
-      l.forensics = await launchForensics(l.mint, { dev: l.creator, curve: l.curve, migrated: l.migrated, devBuyTokens: l.devBuyTokens, supply: R.PUMP.supply, rpcUrl: settings().rpcUrl, now });
+      const s = settings();
+      l.forensics = await launchForensics(l.mint, {
+        dev: l.creator, curve: l.curve, migrated: l.migrated, devBuyTokens: l.devBuyTokens, supply: R.PUMP.supply, rpcUrl: s.rpcUrl, now,
+        earlySigs: l.earlySigs || null, pages: Number(s.forensicsPages) || 3, maxTx: Number(s.forensicsMaxTx) || 20,
+      });
     } catch (e) {
       l.forensics = { error: e?.message || 'تعذّر الفحص', checkedAt: now() };
     }
@@ -332,8 +357,10 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
       stream = null;
       for (const id of loops) timers.clearInterval(id);
       for (const id of kicks) timers.clearTimeout(id);
+      for (const id of earlyTimers) timers.clearTimeout(id);
       loops = [];
       kicks = [];
+      earlyTimers.clear();
       saveHistory();
       status.state = 'idle';
       changed();

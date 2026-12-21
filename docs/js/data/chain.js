@@ -2,7 +2,7 @@
 // what its developer and largest holders hold, and what a followed wallet just
 // bought. Read only: nothing here signs or sends a transaction.
 import { fetchJSON } from './http.js';
-import { forensicsFromChain, feePayer, walletDeltas, tokenAmount, isAddress, PUMP } from '../engines/radar.js';
+import { forensicsFromChain, feePayer, walletDeltas, tokenAmount, isAddress, PUMP, SNIPE_SLOTS } from '../engines/radar.js';
 
 export const PUBLIC_RPC = 'https://api.mainnet-beta.solana.com';
 // Free public endpoints, tried in order. Solana's own refuses some networks
@@ -64,22 +64,46 @@ export function rpcClient(rpcUrl = '') {
 }
 export const resetRpcPreference = () => { preferred = 0; };
 
-// The first blocks of a young token. Works while the token has fewer than about
-// `pages` × 1000 transactions; an older or busier one answers { tooMany }.
-// The supply is read from the chain (a Mayhem coin starts with 2e9); `supply`
-// is used only when the chain does not answer.
-export async function launchForensics(mint, { dev = '', curve = '', migrated = false, devBuyTokens = NaN, supply = NaN, rpcUrl = '', maxTx = 20, pages = 3, now = Date.now } = {}) {
+// A token's first blocks, read a few seconds after its creation while it still
+// has few transactions: the signatures of the creation slot and the next
+// SNIPE_SLOTS slots, newest first. The read is complete only when it reaches
+// the creation: a full page, or one without the creation transaction (when its
+// signature is known), is not.
+export async function earlySignatures(mint, { creation = '', rpcUrl = '' } = {}) {
+  if (!isAddress(mint)) throw new Error('عنوان العملة غير صالح');
+  const rpc = rpcClient(rpcUrl);
+  const page = await rpc('getSignaturesForAddress', [mint, { limit: 1000, commitment: 'confirmed' }]);
+  const none = { complete: false, early: [] };
+  if (!Array.isArray(page) || !page.length || page.length >= 1000) return none;
+  if (creation && !page.some((s) => s?.signature === creation)) return none;
+  const ok = page.filter((s) => s && !s.err && Number.isFinite(s.slot));
+  if (!ok.length) return none;
+  const first = Math.min(...ok.map((s) => s.slot));
+  const early = ok.filter((s) => s.slot <= first + SNIPE_SLOTS).map((s) => ({ signature: s.signature, slot: s.slot, err: null }));
+  return { complete: true, early };
+}
+
+// The first blocks of a young token. With `earlySigs` (from earlySignatures) it
+// reads only those; otherwise it pages back through the token's history, which
+// works while the token has fewer than about `pages` × 1000 transactions: an
+// older or busier one answers { tooMany }. The supply is read from the chain
+// (a Mayhem coin starts with 2e9); `supply` is used only when it does not answer.
+export async function launchForensics(mint, { dev = '', curve = '', migrated = false, devBuyTokens = NaN, supply = NaN, rpcUrl = '', maxTx = 20, pages = 3, earlySigs = null, now = Date.now } = {}) {
   if (!isAddress(mint)) throw new Error('عنوان العملة غير صالح');
   const rpc = rpcClient(rpcUrl);
   const sigs = [];
-  let before;
-  for (let p = 0; p < pages; p++) {
-    const page = await rpc('getSignaturesForAddress', [mint, before ? { limit: 1000, before } : { limit: 1000 }]);
-    if (!Array.isArray(page) || !page.length) break;
-    sigs.push(...page);
-    if (page.length < 1000) break;
-    if (p === pages - 1) return { tooMany: true, txCount: sigs.length, checkedAt: now() };
-    before = page[page.length - 1].signature;
+  if (Array.isArray(earlySigs) && earlySigs.length) {
+    sigs.push(...earlySigs);
+  } else {
+    let before;
+    for (let p = 0; p < pages; p++) {
+      const page = await rpc('getSignaturesForAddress', [mint, before ? { limit: 1000, before, commitment: 'confirmed' } : { limit: 1000, commitment: 'confirmed' }]);
+      if (!Array.isArray(page) || !page.length) break;
+      sigs.push(...page);
+      if (page.length < 1000) break;
+      if (p === pages - 1) return { tooMany: true, txCount: sigs.length, checkedAt: now() };
+      before = page[page.length - 1].signature;
+    }
   }
   const ok = sigs.filter((s) => s && !s.err && Number.isFinite(s.slot));
   if (!ok.length) return { error: 'ما لقينا عمليات لهاي العملة بعد', checkedAt: now() };

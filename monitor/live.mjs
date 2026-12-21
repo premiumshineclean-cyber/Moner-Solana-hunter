@@ -41,6 +41,10 @@ export function radarSettings(env = process.env, config = {}) {
     trackedDevs: addrs(env.RADAR_DEVS).slice(0, 50),
     trackedWallets: addrs(env.RADAR_WALLETS).slice(0, 10),
     rpcUrl: env.SOLANA_RPC_URL || '',
+    // A server can afford more RPC reads than a phone: page further back for a
+    // launch first seen late, and read more of a launch's early trades.
+    forensicsPages: 10,
+    forensicsMaxTx: 40,
     accountUsd: m.accountUsd || 1000,
     memeAllocPct: m.memeAllocPct || 15,
     memePerTradePct: m.memePerTradePct || 10,
