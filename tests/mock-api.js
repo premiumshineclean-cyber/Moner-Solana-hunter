@@ -381,6 +381,7 @@
       return want.filter(Boolean).map((id) => ({ id, organicScore: id === M.wash ? 8 : 74, organicScoreLabel: id === M.wash ? 'low' : 'high', holderCount: 640, audit: { mintAuthorityDisabled: true, freezeAuthorityDisabled: true, topHoldersPercentage: 18, isSus: false } }));
     }
     if (h === 'api.alternative.me') return { data: [{ value: '62', value_classification: 'Greed', timestamp: String(Math.floor(now / 1000)) }] };
+    if (h === 'api.coingecko.com') return { data: { total_market_cap: { usd: 3.2e12 }, market_cap_change_percentage_24h_usd: -1.4, market_cap_percentage: { btc: 57.1 } } };
     if (h === 'trench.bot') return { total_bundles: 3, total_holding_percentage: 4.1, creator_analysis: { holding_percentage: 3, history: { total_coins_created: 2, rug_count: 0 } } };
     if (h === 'ipfs.mock') {
       const x = LAUNCH_BY_KEY[p.split('/').pop()];

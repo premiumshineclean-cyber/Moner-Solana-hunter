@@ -5,6 +5,7 @@ import { db } from '../store.js';
 import { perpTicket, memeRow, progressLine, disclaimer, trendWord } from '../ui/parts.js';
 import { tfLabel } from '../ta/strategies.js';
 import { radar } from '../radarRuntime.js';
+import { nextAction } from '../engines/nextAction.js';
 
 function radarCard() {
   if (!db.settings.radarLive) return '';
@@ -32,6 +33,74 @@ function briefing() {
   return parts.join(' ');
 }
 
+// The whole market for context: total value, its one-day change, Bitcoin's share.
+function marketLine() {
+  const g = state.global;
+  if (!g) return '';
+  const tr = g.mcapUsd >= 1e12;
+  const size = tr ? (g.mcapUsd / 1e12).toFixed(2) : (g.mcapUsd / 1e9).toFixed(0);
+  return html`<span>السوق كله <span class="num">${size}</span> ${tr ? 'ترليون' : 'مليار'} دولار${Number.isFinite(g.chg24) ? html` <span class="num ${g.chg24 >= 0 ? 'long-t' : 'short-t'}">${f.pct(g.chg24)}</span> خلال يوم` : ''}${Number.isFinite(g.btcDom) ? html` · حصة البيتكوين <span class="num">${g.btcDom.toFixed(1)}%</span>` : ''}</span>`;
+}
+
+// How far the mark price is from liquidation, in percent; null when unknown.
+function liqDist(p, results) {
+  const scanned = results.find((r) => r.coin === p.coin)?.price;
+  const mark = Number.isFinite(scanned) ? scanned : p.positionValue / Math.abs(p.size);
+  return Number.isFinite(mark) && mark > 0 && p.liquidationPx > 0 ? (Math.abs(mark - p.liquidationPx) / mark) * 100 : null;
+}
+
+// The one decision at the top of the screen.
+function decisionCard(results) {
+  const a = nextAction({
+    positions: (state.positions?.positions || []).map((p) => ({ coin: p.coin, side: p.side, liqDistPct: liqDist(p, results) })),
+    liqAlertPct: db.settings.liqAlertPct,
+    perps: results,
+    launches: db.settings.radarLive ? radar.list('all') : [],
+    memes: state.memes?.rows || [],
+    now: Date.now(),
+  });
+  let title;
+  let lines;
+  let go = '';
+  if (a.kind === 'position') {
+    title = `مركز ${a.coin} قريب من التصفية`;
+    lines = [html`السعر بيبعد <span class="num">${a.liqDistPct.toFixed(2)}%</span> بس عن سعر التصفية.`, 'قلّل الحجم أو حط وقف قبل التصفية.'];
+    go = 'افتح نصيحة المراكز ‹';
+  } else if (a.kind === 'perp') {
+    const p = a.res.plan;
+    title = `${a.coin}: ${a.side === 'long' ? 'شراء' : 'بيع'} (${f.QUALITY_AR[a.quality]})`;
+    lines = [
+      html`الدخول <span class="num">${f.price(p.limitEntry ?? p.entry)}</span> · الوقف <span class="num short-t">${f.price(p.stop)}</span> · أول هدف <span class="num">${f.price(p.targets?.[0])}</span>`,
+      html`رافعة آمنة حتى <span class="num">${f.lev(p.safeLeverage)}</span>، وحط الوقف قبل ما تدخل.`,
+    ];
+    go = 'افتح الخطة كاملة ‹';
+  } else if (a.kind === 'launch') {
+    title = html`${a.symbol}: إطلاق اجتاز الفحص الأمني <span class="num">${a.score}/100</span>`;
+    lines = ['لا تشتري الشمعة الخضراء: استنى رجعة 40-60% عن القمة.', 'حجم صغير، وبيع النص عند 2x.'];
+    go = 'افتح الإطلاق ‹';
+  } else if (a.kind === 'meme') {
+    title = `${a.symbol} اجتازت الفحص الأمني`;
+    lines = a.plan
+      ? [a.plan.stageText, html`عند 2x اسحب رأس مالك، والوقف <span class="num">−${Math.round(a.plan.slPct)}%</span>.`]
+      : ['افتح الشارت وحدّد الدخول والوقف قبل ما تشتري.'];
+    go = 'افتح العملة ‹';
+  } else {
+    title = 'ما في فرصة نظيفة هلق';
+    const c = a.counts;
+    const checked = [
+      state.perps ? html`أسواق رافعة <span class="num">${c.perps}</span>` : '',
+      db.settings.radarLive ? html`إطلاقات <span class="num">${c.launches}</span>` : '',
+      state.memes ? html`عملات ميم <span class="num">${c.memes}</span>` : '',
+    ].filter(Boolean);
+    lines = ['أحسن قرار هلق إنك ما تدخل: لا صفقة أحسن من صفقة غلط.'];
+    if (checked.length) lines.push(html`انفحص: ${checked.map((x, i) => html`${i ? ' · ' : ''}${x}`)}`);
+  }
+  const body = html`<span class="next-label">شو تعمل هلق</span><b class="next-title">${title}</b><ul class="next-lines">${lines.map((l) => html`<li>${l}</li>`)}</ul>`;
+  return a.kind === 'wait'
+    ? html`<div class="next wait">${body}</div>`
+    : html`<a class="next ${a.tone}" href="${a.href}">${body}<span class="next-go">${go}</span></a>`;
+}
+
 export function render() {
   const busy = state.perpsBusy || state.memesBusy;
   const results = state.perps?.results || [];
@@ -47,9 +116,11 @@ export function render() {
         <p class="brief">مرحباً. أول فحص يجلب أسواق Phantom Perps وعملات الميم الجديدة ويختبر كل استراتيجية على تاريخ كل سوق.</p>
         <button class="btn primary" data-act="refresh">ابدأ أول فحص</button>
       </div>` : html`
+      ${first ? '' : decisionCard(results)}
       <p class="brief">${briefing() || 'جاري تجهيز ملخص السوق…'}</p>
       <div class="brief-meta">
         <span>${at ? `آخر فحص ${f.ago(at)}` : 'لم يكتمل فحص بعد'}</span>
+        ${marketLine()}
         ${db.settings.monitorOn ? html`<span>المراقبة شغّالة</span>` : ''}
       </div>`}
     ${busy ? progressLine(state.progress) : ''}
@@ -59,8 +130,7 @@ export function render() {
       <h2>مراكزك المفتوحة</h2>
       <p class="fine"><a href="#/positions">نصيحة لكل مركز: الوقف، التصفية، ومتى تحمي الربح ‹</a></p>
       <ul class="rows">${pos.map((p) => {
-        const mark = results.find((r) => r.coin === p.coin)?.price;
-        const dist = Number.isFinite(mark) && p.liquidationPx > 0 ? (Math.abs(mark - p.liquidationPx) / mark) * 100 : null;
+        const dist = liqDist(p, results);
         return html`<li class="row compact">
           <div class="name"><b>${p.coin}</b><span class="side ${p.side}">${f.SIDE_AR[p.side]}</span></div>
           <div class="sub"><span>رافعة <span class="num">${f.lev(p.leverage)}</span></span><span>التصفية <span class="num">${f.price(p.liquidationPx)}</span></span>${dist !== null ? html`<span class="${dist < db.settings.liqAlertPct ? 'short-t' : ''}">تبعد <span class="num">${dist.toFixed(2)}%</span></span>` : ''}</div>

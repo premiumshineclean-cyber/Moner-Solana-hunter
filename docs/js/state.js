@@ -3,7 +3,7 @@
 import { db } from './store.js';
 import { scanPerps } from './engines/perps.js';
 import { scanMemes, MEME_DEFAULTS } from './engines/memes.js';
-import { fearGreed } from './data/solana.js';
+import { fearGreed, globalMarket } from './data/solana.js';
 import { account } from './data/hyperliquid.js';
 import { autoTrack, advancePaper, paperList } from './paperbook.js';
 import { strategyBoard, pausedIds } from './engines/scoreboard.js';
@@ -18,6 +18,7 @@ export const state = {
   memesBusy: false,
   memesError: null,
   fng: null,
+  global: null,
   positions: null,
   positionsError: null,
   progress: '',
@@ -33,13 +34,13 @@ export function set(patch) {
 
 try {
   const c = JSON.parse(localStorage.getItem(CACHE) || 'null');
-  if (c) Object.assign(state, { perps: c.perps || null, memes: c.memes || null, fng: c.fng || null });
+  if (c) Object.assign(state, { perps: c.perps || null, memes: c.memes || null, fng: c.fng || null, global: c.global || null });
 } catch { /* first run */ }
 
 function persist() {
   try {
     const memes = state.memes && { ...state.memes, others: (state.memes.others || []).slice(0, 30).map(slimRow), rows: state.memes.rows.map(slimRow) };
-    localStorage.setItem(CACHE, JSON.stringify({ perps: state.perps, memes, fng: state.fng }));
+    localStorage.setItem(CACHE, JSON.stringify({ perps: state.perps, memes, fng: state.fng, global: state.global }));
   } catch { /* storage full: keep in memory only */ }
 }
 
@@ -99,6 +100,11 @@ export async function loadFng() {
   try { set({ fng: await fearGreed() }); } catch { /* optional */ }
 }
 
+// The whole market (CoinGecko), shown as context on the home screen only.
+export async function loadGlobal() {
+  try { set({ global: await globalMarket() }); } catch { /* optional */ }
+}
+
 export async function loadPositions() {
   const addr = db.settings.evmAddress;
   if (!/^0x[0-9a-fA-F]{40}$/.test(addr || '')) { set({ positions: null }); return; }
@@ -112,6 +118,7 @@ export async function loadPositions() {
 export async function refreshAll() {
   set({ lastRefresh: Date.now() });
   loadFng();
+  loadGlobal();
   loadPositions();
   await runPerps();
   await runMemes();

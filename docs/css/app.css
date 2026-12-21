@@ -319,3 +319,14 @@ progress.lr-curve::-moz-progress-bar, .curve progress::-moz-progress-bar { backg
 .plan li { margin: 4px 0; }
 .btn.small { min-height: 32px; padding: 0 10px; font-size: 13px; }
 pre.raw { white-space: pre-wrap; word-break: break-all; font-size: 11px; background: var(--slip); border-radius: 10px; padding: 10px; max-height: 260px; overflow: auto; }
+
+/* Home: the one decision ("what to do now"). The edge colour says go, danger or wait. */
+.next { display: grid; gap: 6px; margin: 16px 0 6px; padding: 14px 16px; border-radius: var(--r-ticket); background: var(--slip); color: var(--text); text-decoration: none; border-inline-start: 4px solid var(--steel); }
+.next.go { border-inline-start-color: var(--long); }
+.next.danger { border-inline-start-color: var(--short); background: var(--short-bg); }
+.next-label { color: var(--muted); font-size: 13px; }
+.next-title { font-family: var(--f-display); font-size: 21px; font-weight: 600; line-height: 1.35; }
+.next-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 15px; line-height: 1.55; }
+.next-go { margin-top: 2px; color: var(--long); font-size: 14px; }
+.next.danger .next-go { color: var(--short); }
+a.next:active { background: var(--slip-hi); }

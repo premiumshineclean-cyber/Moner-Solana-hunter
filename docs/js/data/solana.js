@@ -103,6 +103,21 @@ export const fearGreed = () => cached('fng', 30 * 60_000, async () => {
   return d ? { value: Number(d.value), label: d.value_classification, time: Number(d.timestamp) * 1000 } : null;
 });
 
+// The whole crypto market from CoinGecko: total value, its 24-hour change and
+// Bitcoin's share. Context for the briefing only, never a signal gate. A
+// missing number stays NaN (unknown), never zero.
+export function parseGlobal(json) {
+  const d = json?.data;
+  const mcap = Number(d?.total_market_cap?.usd);
+  if (!(mcap > 0)) return null;
+  const num = (x) => (x === null || x === undefined || x === '' ? NaN : Number(x));
+  return { mcapUsd: mcap, chg24: num(d.market_cap_change_percentage_24h_usd), btcDom: num(d.market_cap_percentage?.btc) };
+}
+
+export const globalMarket = () => cached('global', 30 * 60_000, async () => parseGlobal(
+  await fetchJSON('https://api.coingecko.com/api/v3/global', { source: 'coingecko', limiter: 'coingecko' }),
+));
+
 // Wallet holdings through a Solana RPC (the user's link, else the public ones).
 export async function walletTokens(owner, rpcUrl = '') {
   const rpc = rpcClient(rpcUrl);

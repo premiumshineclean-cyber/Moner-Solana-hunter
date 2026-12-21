@@ -98,6 +98,8 @@ def main():
         page.wait_for_timeout(300)
         check("briefing mentions bitcoin", "بيتكوين" in page.inner_text(".brief"))
         check("live chip ok", page.get_attribute("#live", "data-state") == "ok")
+        check("home leads with one decision", page.locator(".next .next-title").count() == 1)
+        check("whole-market line", "ترليون" in page.inner_text(".brief-meta"))
         shot("02-home")
 
         page.goto(base + "#/perps")

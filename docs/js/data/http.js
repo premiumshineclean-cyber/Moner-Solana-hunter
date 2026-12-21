@@ -62,6 +62,8 @@ const limiters = {
   solanaCustom: new Limiter({ perMinute: 300, minIntervalMs: 100 }),
   ipfs: new Limiter({ perMinute: 60, minIntervalMs: 200 }),
   trench: new Limiter({ perMinute: 20, minIntervalMs: 1000 }),
+  // CoinGecko's keyless API allows a few calls a minute; the app asks once per 30 min.
+  coingecko: new Limiter({ perMinute: 10, minIntervalMs: 2000 }),
   other: new Limiter({ perMinute: 30, minIntervalMs: 200 }),
 };
 
