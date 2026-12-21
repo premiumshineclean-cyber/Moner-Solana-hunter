@@ -91,7 +91,8 @@ join joins joined sign signs signed move moves moved closes closed pay pays buy 
 rose fall falls fell jump jumps surge surges soars plunge plunges slides tumbles rally rallies beat beats tops lead leads led try tries tried
 fail fails failed save saves saved send sends sent put puts run runs ran explain explains explained admit admits admitted slammed praise
 praised mocked spark sparks sparked fuel fuels fueled break breaks broke broken hits killed wounded injured rescued expected expects expect
-reportedly allegedly officially finally again ahead`.split(/\s+/));
+reportedly allegedly officially finally again ahead mission missions hearing hearings outlook legend legends appeal appeals disease
+diseases forecast forecasts review reviews preview previews update`.split(/\s+/));
 
 // A first name alone is noise ("ben", "pedro"); the full name is the trend.
 export const FIRST_NAMES = new Set(`john robert michael david james william richard joseph thomas charles chris christopher daniel matthew anthony mark
