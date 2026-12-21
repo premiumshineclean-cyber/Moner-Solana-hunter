@@ -46,7 +46,7 @@ Map of the code for whoever works on it next. Design and rules: `spec/design.md`
 
 ## How world trends reach a launch
 
-Every 10 min `newsTick` reads the feeds (a failing feed rests 10 min, doubling to 2 h), `updateTrends` keeps a slow average per term, and `hotTerms` keeps terms rising on two or more kinds of source, or on a trend feed. A new launch whose name or ticker matches a hot non-crypto term gets up to 8 points, less when copies already exist, and the first three on a term send an alert, only after two hours of warm-up. Terms with no coin yet form the pre-launch list, checked against DexScreener for existing coins.
+Every 10 min `newsTick` reads the feeds (a failing feed rests 10 min, doubling to 2 h), `termsOf` keeps distinctive words and two-word phrases (everyday headline words, verbs and first names never stand alone, `COMMON` and `FIRST_NAMES`), `phraseOf` keeps short whole titles that are not fixtures, `updateTrends` keeps a slow average per term, and `hotTerms` keeps terms rising on two or more kinds of source, or on a trend feed; before 12 ticks only the trend feeds count and the pre-launch list stays empty. Launches are matched against the full list (`dedupe: false`), the page shows the deduplicated one. A new launch whose name or ticker matches a hot non-crypto term gets up to 8 points, less when copies already exist, and the first three on a term send an alert, only after two hours of warm-up. Terms with no coin yet form the pre-launch list, checked against DexScreener for existing coins.
 
 ## Extending
 
