@@ -5,12 +5,16 @@ import { health, clearCache } from '../data/http.js';
 import { STRATEGIES } from '../ta/strategies.js';
 import { PHANTOM_FEE_PCT } from '../engines/perps.js';
 import { rerender } from '../ui/bus.js';
+import { forgetServer, loadServer } from '../data/server.js';
 
 export function renderMore() {
   const item = (href, title, sub) => html`<li><a class="row compact" href="${href}"><div class="name"><b>${title}</b></div><div class="sub">${sub}</div><div class="end muted" aria-hidden="true">‹</div></a></li>`;
   return html`
     <h1>المزيد</h1>
     <ul class="rows">
+      ${item('#/live', 'السيرفر 24/7', 'الصفقات الوهمية اللي ربحت وخسرت، والتعلّم الذاتي')}
+      ${item('#/overview', 'اللوحة الكاملة', 'مراكزك وكل الإشارات والميمز والرادار بصفحة وحدة')}
+      ${item('#/alerts', 'التنبيهات', 'الخطط اللي عم تراقبها وتنبيهات الهاتف')}
       ${item('#/positions', 'مراكزي', 'نصيحة لكل مركز مفتوح ونتيجتك الحقيقية من Phantom')}
       ${item('#/paper', 'التداول التجريبي', 'هل الإشارات بتربح فعلاً؟ كل إشارة بتنقاس على السوق الحي')}
       ${item('#/wallet', 'محفظتك', 'رصيد سولانا ومراكز Phantom Perps، قراءة فقط')}
@@ -62,6 +66,9 @@ export function renderSettings() {
       ${num('screenTop', 'عدد العملات للفحص الأمني', { min: 3, max: 25, step: 1 })}
     </div>
     <label class="switch"><span>استخدم trench.bot لنسبة المحافظ المجمّعة<br><span class="fine">مصدر مجاني غير رسمي؛ إذا تعطل يبقى الحقل للإدخال اليدوي</span></span><input type="checkbox" data-change="toggle-setting" data-key="useTrench" ${s.useTrench ? 'checked' : ''}></label>
+
+    <h2>السيرفر 24/7</h2>
+    <div class="field"><label for="s-server">عنوان السيرفر</label><input id="s-server" class="ltr" type="url" autocomplete="off" value="${s.serverUrl}" placeholder="https://…" data-change="setting-text" data-key="serverUrl"><span class="hint">السيرفر على Railway بيصطاد وبيتعلّم وأنت نايم. التطبيق بيقرأ منه الترتيب والصفقات الوهمية والترندات بس، وما بيبعتله شي.</span></div>
 
     <h2>مفاتيح اختيارية</h2>
     <p class="fine">التطبيق يعمل بدونها. تُحفظ على هذا الهاتف فقط ولا تُرسل إلا للخدمة نفسها.</p>
@@ -151,8 +158,10 @@ export const changes = {
     const key = el.dataset.key;
     const val = el.value.trim();
     if (key === 'rpcUrl' && val && !/^https:\/\//.test(val)) { toast('الرابط يجب أن يبدأ بـ https://', 'warn'); return; }
+    if (key === 'serverUrl' && val && !/^https:\/\/[^/\s]+\/?$/.test(val)) { toast('اكتب عنوان السيرفر بس، مثل https://اسم.up.railway.app', 'warn'); return; }
     setSettings({ [key]: val });
     toast('حُفظ على هذا الهاتف', 'ok');
+    if (key === 'serverUrl') { forgetServer(); loadServer({ maxAgeMs: 0 }); }
   },
   'toggle-setting': (el) => { setSettings({ [el.dataset.key]: el.checked }); },
   import: async (el) => {

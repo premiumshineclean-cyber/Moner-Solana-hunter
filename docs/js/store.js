@@ -29,6 +29,7 @@ export const DEFAULT_SETTINGS = {
   keepAwake: false,
   jupiterKey: '',
   rpcUrl: '',
+  serverUrl: 'https://watcher-production-9f7ac45a.up.railway.app',
   solAddress: '',
   evmAddress: '',
   liqAlertPct: 2,

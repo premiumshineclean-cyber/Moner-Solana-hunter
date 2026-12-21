@@ -63,7 +63,7 @@ export function outcomeMessage(t, url) {
 export function collectOutcomes(state, url = '') {
   const seen = state.seen || {};
   return (state.tracked || [])
-    .filter((t) => !ACTIVE.has(t.status) && !seen[outcomeKey(t)])
+    .filter((t) => t.sent !== false && !ACTIVE.has(t.status) && !seen[outcomeKey(t)])
     .map((t) => ({ key: outcomeKey(t), text: outcomeMessage(t, url) }));
 }
 
@@ -73,7 +73,8 @@ export function settleOutcomes(state, deliveredKeys) {
   const ledger = state.ledger || (state.ledger = []);
   const keep = [];
   for (const t of state.tracked || []) {
-    if (!ACTIVE.has(t.status) && done.has(outcomeKey(t))) {
+    // A trade whose signal was never sent has no result message to wait for.
+    if (!ACTIVE.has(t.status) && (t.sent === false || done.has(outcomeKey(t)))) {
       ledger.push({ id: t.id, coin: t.coin, side: t.side, strategy: t.strategy, quality: t.quality, status: t.status, reason: t.reason, R: t.R, exitAt: t.exitAt });
     } else keep.push(t);
   }

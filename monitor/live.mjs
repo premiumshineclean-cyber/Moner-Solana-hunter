@@ -18,16 +18,44 @@
 //   RADAR_MIN_SCORE   alert threshold out of 100 (default 70)
 //   SOLANA_RPC_URL    a private Solana RPC for faster on-chain checks
 //   SCAN_EVERY_MIN    minutes between leverage and meme scans (default 5)
-//   STATE_FILE        default .monitor-state/state.json
-import { resolve } from 'node:path';
+//   PORT              where the read-only API listens (Railway sets it; default 8080)
+//   DATA_DIR          where learning and paper trades are kept (default: the
+//                     Railway volume, else .monitor-state next to the code)
+//   STATE_FILE        default <data>/state.json
+//   TELEGRAM_COMMANDS off: alerts only, no /top /paper /trends /status
+import { join, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { main as scanOnce, deliver, appUrl, loadConfig } from './scan.mjs';
 import { createRadar } from '../docs/js/engines/radarLive.js';
 import { isAddress, shortAddr } from '../docs/js/engines/radar.js';
 import { setSocketFactory } from '../docs/js/data/pumpportal.js';
 import { setFetch, relaxLimits } from '../docs/js/data/http.js';
+import { dataDir, readJson, writeJson } from './store.mjs';
+import { createHunter, hunterLine } from './hunter.mjs';
+import { createApi } from './api.mjs';
+import { createCommandBot } from './telegram.mjs';
 
 const SEND_GAP_MS = 1100;
+const TICK_MS = 60_000;
+const NEWS_MS = 10 * 60_000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The commit being run: Railway's variable when it builds from GitHub, else
+// the HEAD of the clone the start command made.
+export function versionOf(env = process.env, root = resolve(fileURLToPath(import.meta.url), '../..')) {
+  if (env.RAILWAY_GIT_COMMIT_SHA) return env.RAILWAY_GIT_COMMIT_SHA;
+  try {
+    const head = readFileSync(join(root, '.git/HEAD'), 'utf8').trim();
+    if (!head.startsWith('ref: ')) return head;
+    const ref = head.slice(5);
+    try { return readFileSync(join(root, '.git', ref), 'utf8').trim(); } catch { /* packed */ }
+    const line = readFileSync(join(root, '.git/packed-refs'), 'utf8').split('\n').find((l) => l.endsWith(` ${ref}`));
+    return line ? line.split(' ')[0] : '';
+  } catch {
+    return '';
+  }
+}
 
 // One line on the radar's health for the server log: launches seen, promising
 // ones, early reads, and how the on-chain checks went.
@@ -117,43 +145,91 @@ async function run(argv) {
   }
   const settings = radarSettings(process.env, config);
   const send = sender({ dry, url, chatState: {} });
+  // Learning, paper trades and trends live in the data folder; a dry run keeps nothing.
+  const { dir, persistent } = dataDir();
+  const store = dry || fixtures ? null : dir;
+  const histFile = store ? join(store, 'radar-history.json') : null;
+  let hunter = null;
   let radar = null;
   if (typeof globalThis.WebSocket === 'function' || fixtures) {
     radar = createRadar({
       getSettings: () => settings,
       onAlert: (a) => { send.push(a); },
-      history: null,
+      onLaunch: (l) => hunter?.onLaunch(l),
+      onMigrate: (l) => hunter?.onMigrate(l),
+      history: histFile ? { load: () => readJson(histFile, null), save: (h) => writeJson(histFile, h) } : null,
     });
-    radar.start();
-    console.log(`radar on: ${settings.radarKeywords.length} keyword(s), ${settings.trackedDevs.length} developer(s), ${settings.trackedWallets.length} wallet(s), alerts from ${settings.radarMinScore}/100`);
   } else {
     console.warn('No WebSocket in this Node version (needs 22+): radar off, scans only.');
   }
+  hunter = createHunter({ radar, dir: store, persistent: Boolean(store) && persistent, send: (a) => send.push(a), settings, version: versionOf() });
+  console.log(store ? `data: ${dir}${persistent ? '' : ' (temporary: attach a volume to keep learning across deploys)'}` : 'data: not kept (dry run)');
+
+  // Trends first, so launches arriving at once can already match them.
+  if (fixtures) await hunter.newsTick();
+  if (radar) {
+    radar.start();
+    console.log(`radar on: ${settings.radarKeywords.length} keyword(s), ${settings.trackedDevs.length} developer(s), ${settings.trackedWallets.length} wallet(s), alerts from ${settings.radarMinScore}/100`);
+  }
+
+  const api = createApi({ snapshot: () => hunter.snapshot(), health: () => hunter.health() });
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const bot = token && !dry && process.env.TELEGRAM_COMMANDS !== 'off'
+    ? createCommandBot({ token, dir: store, handlers: { top: () => hunter.topText(), paper: () => hunter.paperText(), trends: () => hunter.trendsText(), status: () => hunter.statusText() } })
+    : null;
+  const timers = [];
 
   const stop = () => {
+    for (const id of timers) clearInterval(id);
     if (radar) radar.stop();
+    if (bot) bot.stop();
+    hunter.save();
+    api.close();
     process.exit(0);
   };
-  process.on('SIGTERM', stop);
-  process.on('SIGINT', stop);
 
   const scanArgs = [...(dry ? ['--dry-run'] : []), ...(fixtures ? ['--fixtures'] : [])];
   if (fixtures) {
-    await new Promise((r) => setTimeout(r, 1500));
-    await scanOnce(scanArgs);
+    await sleep(1500);
+    hunter.onScan(await scanOnce(scanArgs));
+    await hunter.tick();
     if (radar) {
       const st = radar.status();
       console.log(`radar: ${st.counts.create} launch(es), ${st.counts.migrate} migration(s), ${radar.alerts().length} alert(s)`);
-      for (const l of radar.list('all').slice(0, 8)) console.log(`  ${String(l.score).padStart(3)} ${l.verdict.padEnd(9)} ${l.symbol || shortAddr(l.mint)}`);
-      radar.stop();
+      for (const l of radar.list('all').slice(0, 8)) console.log(`  ${String(l.score).padStart(3)} ${l.verdict.padEnd(9)} ${l.symbol || shortAddr(l.mint)}${l.trend ? ` (trend «${l.trend.term}» +${l.trend.boost})` : ''}`);
     }
+    console.log(hunterLine(hunter.snapshot()));
+    console.log(`--- /top\n${hunter.topText()}`);
+    console.log(`--- /trends\n${hunter.trendsText()}`);
+    await new Promise((r) => api.listen(0, '127.0.0.1', r));
+    const res = await fetch(`http://127.0.0.1:${api.address().port}/api/v1/snapshot`, { headers: { 'Accept-Encoding': 'gzip' } });
+    const snap = await res.json();
+    console.log(`api: ${res.status}, snapshot with ${snap.picks.list.length} pick(s), ${snap.trends.hot.length} hot trend(s)`);
+    api.close();
+    if (radar) radar.stop();
     await send.flush();
     return;
   }
+
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+  const port = Number(process.env.PORT) || 8080;
+  api.listen(port, () => console.log(`api on :${port} (GET /health, /api/v1/snapshot)`));
+  if (bot) {
+    bot.start();
+    console.log(`telegram commands on${bot.owner ? '' : ': send your bot any message to link it'}`);
+  }
+  timers.push(setInterval(() => { hunter.tick().catch((e) => console.warn('hunter tick failed:', e.message)); }, TICK_MS));
+  timers.push(setInterval(() => { hunter.newsTick().catch((e) => console.warn('trends failed:', e.message)); }, NEWS_MS));
+  setTimeout(() => { hunter.newsTick().catch((e) => console.warn('trends failed:', e.message)); }, 5000);
   for (;;) {
-    try { await scanOnce(scanArgs); } catch (e) { console.error('scan failed:', e.message); }
-    if (radar) console.log(radarLine(radar.status(), radar.list('all'), Date.now()));
-    await new Promise((r) => setTimeout(r, everyMs));
+    try { hunter.onScan(await scanOnce(scanArgs)); } catch (e) { console.error('scan failed:', e.message); }
+    if (radar) {
+      radar.saveHistory();
+      console.log(radarLine(radar.status(), radar.list('all'), Date.now()));
+    }
+    try { console.log(hunterLine(hunter.snapshot())); } catch (e) { console.warn('hunter line failed:', e.message); }
+    await sleep(everyMs);
   }
 }
 

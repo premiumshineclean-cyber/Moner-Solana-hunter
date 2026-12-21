@@ -20,7 +20,7 @@ const EARLY_READ_MS = 12_000;
 // once more this long after.
 const EARLY_RETRY_MS = 30_000;
 
-export function createRadar({ getSettings, onChange = () => {}, onAlert = () => {}, history = null, now = () => Date.now(), timers = globalThis, throttleMs = 1000, earlyMs = EARLY_READ_MS, earlyRetryMs = EARLY_RETRY_MS } = {}) {
+export function createRadar({ getSettings, onChange = () => {}, onAlert = () => {}, onLaunch = () => {}, onMigrate = () => {}, history = null, now = () => Date.now(), timers = globalThis, throttleMs = 1000, earlyMs = EARLY_READ_MS, earlyRetryMs = EARLY_RETRY_MS } = {}) {
   const launches = new Map();
   let hist = R.loadHistory(history?.load?.());
   const news = [];
@@ -127,6 +127,7 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
     l.keyword = R.matchKeyword(l, s.radarKeywords);
     launches.set(l.mint, l);
     trim();
+    try { onLaunch(l); } catch { /* a hook never stops the radar */ }
     rescore(l);
     if (l.trackedDev) alert(l, 'dev', `🚀 مطوّر من قائمتك أطلق ${l.symbol || 'عملة'}`, `${l.name} — لحظة الإنشاء. افحصها قبل ما تدخل.`, 'good');
     else if (l.keyword) alert(l, 'kw', `🔔 عملة جديدة بكلمتك «${l.keyword}»: ${l.symbol}`, `${l.name} — لحظة الإنشاء.`, 'info');
@@ -173,6 +174,7 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
     }
     l.migrated = true;
     l.migratedAt = now();
+    try { onMigrate(l); } catch { /* a hook never stops the radar */ }
     rescore(l);
     if (l.seen === 'created' && l.score >= (Number(settings().radarMinScore) || 70) - 10 && l.verdict !== 'danger') {
       alert(l, 'mig', `🎓 ${l.symbol} تخرجت`, 'بعد التخرج اشتري عند إعادة اختبار مستوى التخرج، مش على أول شمعة.', 'info');
@@ -452,6 +454,13 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
     plan(mint) {
       const l = launches.get(mint);
       return l ? R.launchPlan(l, settings(), now(), l.market?.priceUsd) : null;
+    },
+    rescore(mint) {
+      const l = launches.get(mint);
+      if (!l) return null;
+      rescore(l);
+      changed();
+      return l;
     },
     pollMarket,
     pollNews,

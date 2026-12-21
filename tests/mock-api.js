@@ -349,9 +349,72 @@
     }
   }
 
+  // What the watcher on Railway serves the app: monitor/hunter.mjs's snapshot().
+  function watcherSnapshot(now) {
+    const MIN = 60000;
+    const lev = { entry: 100000, stop: 98000, side: 'long', stopPct: 2, maxLeverage: 40, safeMax: 25, rows: [
+      { lev: 5, status: 'safe', liq: 80500, liqPct: 19.5, ratio: 9.7, margin: 2500, notional: 12500, riskUsd: 10, cappedByBalance: true },
+      { lev: 10, status: 'safe', liq: 90500, liqPct: 9.5, ratio: 4.7, margin: 1250, notional: 12500, riskUsd: 10, cappedByBalance: false },
+      { lev: 20, status: 'safe', liq: 95500, liqPct: 4.5, ratio: 2.2, margin: 625, notional: 12500, riskUsd: 10, cappedByBalance: false },
+      { lev: 40, status: 'liq-first', liq: 98000, liqPct: 2, ratio: 1, margin: 312, notional: 12500, riskUsd: 10, cappedByBalance: false },
+    ] };
+    const perpPick = { id: 'perp:BTC:trend', kind: 'perp', title: 'BTC', score: 71, href: '#/perp/BTC', side: 'long', strategy: 'trend', strategyName: 'اتجاه', quality: 'strong',
+      parts: [{ key: 'quality', label: 'الاستراتيجية قوية بالباكتست', pts: 40 }, { key: 'oos', label: 'آخر فترة (خارج التدريب): +0.25R لكل صفقة على 40 صفقة', pts: 10 }, { key: 'late', label: 'السعر مشي 0.10R من الإشارة', pts: -0.6 }],
+      plan: { side: 'long', entry: 100000, limitEntry: 99800, stop: 98000, stopPct: 2, target: 104000, rrNet: 1.8, maxLeverage: 40, safeLeverage: 25, leverage: 10, liq: 90500, liqPct: 9.5 }, lev };
+    const memePick = { id: `meme:${M.pass}`, kind: 'meme', title: 'GMPASS', score: 58, href: `#/meme/${M.pass}`, mint: M.pass,
+      parts: [{ key: 'safety', label: 'اجتازت الفحص الأمني', pts: 25 }, { key: 'stage', label: 'داخل منطقة الدخول والحجم يرجع', pts: 20 }],
+      plan: { stage: 'zone', stageText: 'داخل منطقة الدخول والحجم يرجع', entry: 0.0011, stop: 0.0008, slPct: 27, zone: { lo: 0.001, hi: 0.0012 } } };
+    const closedSpot = (i, pnl, half, reason) => ({ id: `launch:S${i}:${now}`, kind: i % 2 ? 'launch' : 'meme', mint: `${M.pass.slice(0, 30)}S${i}`, symbol: `SPOT${i}`, entry: 0.0001, at: now - (90 + i) * MIN, last: 0.0001, stop: 0.00007, half, status: 'closed', exitAt: now - (30 + i) * MIN, exitReason: reason, pnlPct: pnl });
+    return {
+      v: 1, at: now,
+      server: { startedAt: now - 26 * 60 * MIN, version: 'abc1234def', persistent: true },
+      radar: { state: 'open', counts: { create: 840 }, early: {}, hour: 37, lastAt: now - 5000 },
+      scans: { at: now - 3 * MIN, perpsAt: now - 3 * MIN, memesAt: now - 3 * MIN, universe: 21, perps: 21, memes: 8 },
+      picks: { at: now - 3 * MIN, list: [perpPick, memePick], compare: ['صفقة الرافعة إلها سجل مجرّب على سوقها، والميم كوين لا.', 'الفرق 13 نقطة (71 مقابل 58)'], counts: { perp: 1, launch: 0, meme: 1 } },
+      paper: {
+        perps: {
+          stats: { n: 4, wins: 3, winRate: 75, expectancyR: 0.6, totalR: 2.4, maxDrawdownR: 1 },
+          board: [{ id: 'trend', name: 'اتجاه', n: 4, winRate: 75, expectancyR: 0.6, totalR: 2.4, status: 'on' }],
+          recent: [
+            { coin: 'BTC', side: 'long', strategy: 'trend', status: 'closed', reason: 'tp', R: 1.8, exitAt: now - 50 * MIN },
+            { coin: 'ETH', side: 'short', strategy: 'trend', status: 'closed', reason: 'sl', R: -1, exitAt: now - 70 * MIN },
+          ],
+          open: [{ coin: 'SOL', side: 'long', strategy: 'trend', status: 'open', entry: 150, stop: 146, target: 158, createdAt: now - 20 * MIN }],
+          equity: [{ t: now - 300 * MIN, v: 1.8 }, { t: now - 200 * MIN, v: 0.8 }, { t: now - 100 * MIN, v: 2.4 }],
+        },
+        spot: {
+          stats: { n: 3, open: 1, wins: 2, winRate: 66.7, avgPct: 21, medianPct: 15, bestPct: 82, worstPct: -36, hit2x: 1,
+            byKind: { launch: { n: 2, open: 1, wins: 1, winRate: 50, avgPct: 23, hit2x: 1 }, meme: { n: 1, open: 0, wins: 1, winRate: 100, avgPct: 15, hit2x: 0 } } },
+          open: [{ id: `launch:${M.young}:${now}`, kind: 'launch', mint: M.young, symbol: 'YOUNG', entry: 0.00002, at: now - 8 * MIN, last: 0.000026, stop: 0.000013, half: false, status: 'open' }],
+          closed: [closedSpot(1, 82, true, 'trail'), closedSpot(2, 15, false, 'time'), closedSpot(3, -36, false, 'stop')],
+          equity: [{ t: now - 33 * MIN, v: -36 }, { t: now - 32 * MIN, v: -21 }, { t: now - 31 * MIN, v: 61 }],
+        },
+      },
+      learn: { ready: false, labelled: 1240, graduated: 11, weighted: 1100, baseRatePct: 0.89, pending: 310, needN: 3000, needPos: 30,
+        best: [{ feature: 'links', value: '3', label: 'روابط: 3', lift: 2.4, n: 260 }], worst: [{ feature: 'dev', value: '20+', label: 'حصة المطوّر: 20%+', lift: 0.3, n: 180 }] },
+      trends: {
+        warm: true, ticks: 40, updatedAt: now - 4 * MIN,
+        feeds: { 'gtrends-us': { ok: 40, fail: 0, items: 20, at: now - 4 * MIN, error: '', pausedUntil: 0 }, 'reddit-popular': { ok: 3, fail: 4, items: 0, at: now - 60 * MIN, error: 'HTTP 429', pausedUntil: now + 30 * MIN } },
+        hot: [
+          { term: 'mock kitty', heat: 9.5, rise: 6, sources: ['gtrends', 'gnews', 'reddit'], fresh: true, first: now - 50 * MIN, crypto: false, sample: { title: 'Mock Kitty wins the internet', url: 'https://news.example/kitty' } },
+          { term: 'moon rover', heat: 4, rise: 3, sources: ['gnews', 'hn'], fresh: true, first: now - 90 * MIN, crypto: false, sample: { title: 'Moon rover lands', url: '' } },
+          { term: 'mockcoin', heat: 3, rise: 2, sources: ['coingecko'], fresh: false, first: now - 900 * MIN, crypto: true, sample: null },
+        ],
+        prelaunch: [
+          { term: 'moon rover', heat: 4, sources: ['gnews', 'hn'], whyAr: 'أخبار جوجل + Hacker News', fresh: true, first: now - 90 * MIN, sample: { title: 'Moon rover lands', url: 'https://news.example/rover' }, launches: 0, exists: [] },
+          { term: 'mock kitty', heat: 9.5, sources: ['gtrends', 'gnews', 'reddit'], whyAr: 'ترند جوجل + أخبار جوجل + ريديت', fresh: true, first: now - 50 * MIN, sample: null, launches: 2, exists: null },
+        ],
+        alerts: [{ at: now - 20 * MIN, mint: LAUNCHES[0].mint, symbol: LAUNCHES[0].symbol, name: LAUNCHES[0].name, term: 'mock kitty', sourceAr: 'ترند جوجل', rank: 1 }],
+      },
+      launches: [],
+      sources: {},
+    };
+  }
+
   function route(u, body, now) {
     const h = u.hostname;
     const p = u.pathname;
+    if (h.endsWith('.up.railway.app') && p === '/api/v1/snapshot') return watcherSnapshot(now);
     if (h === 'api.hyperliquid.xyz') return hl(body, now);
     if (h === 'api.dexscreener.com') {
       const boost = (mint, chain = 'solana', amount = 100) => ({ url: 'x', chainId: chain, tokenAddress: mint, icon: 'abc', totalAmount: amount, amount: 10, description: 'd', links: [] });
@@ -381,6 +444,19 @@
       return want.filter(Boolean).map((id) => ({ id, organicScore: id === M.wash ? 8 : 74, organicScoreLabel: id === M.wash ? 'low' : 'high', holderCount: 640, audit: { mintAuthorityDisabled: true, freezeAuthorityDisabled: true, topHoldersPercentage: 18, isSus: false } }));
     }
     if (h === 'api.alternative.me') return { data: [{ value: '62', value_classification: 'Greed', timestamp: String(Math.floor(now / 1000)) }] };
+    // World trend feeds read by the server: one invented story everywhere.
+    if (h === 'trends.google.com') {
+      return `<rss xmlns:ht="https://trends.google.com/trending/rss"><channel><item><title>mock kitty</title><ht:approx_traffic>100K+</ht:approx_traffic>`
+        + `<ht:news_item><ht:news_item_title>Mock Kitty cafe goes viral</ht:news_item_title><ht:news_item_url>https://news.mock/kitty</ht:news_item_url></ht:news_item></item></channel></rss>`;
+    }
+    if (h === 'news.google.com') {
+      return `<rss><channel><item><title>Mock Kitty cafe goes viral - Mock Times</title><link>https://news.google.com/rss/articles/1</link><source url="https://mock.times">Mock Times</source></item>`
+        + `<item><title>Senate passes budget - Mock Post</title><link>https://news.google.com/rss/articles/2</link><source url="https://mock.post">Mock Post</source></item></channel></rss>`;
+    }
+    if (h === 'www.reddit.com') return { data: { children: [{ data: { title: 'Mock Kitty is everywhere today', permalink: '/r/popular/1', ups: 5400, created_utc: Math.floor(now / 1000) } }] } };
+    if (h === 'hn.algolia.com') return { hits: [{ title: 'Mock Kitty and the attention economy', objectID: '1', points: 120, created_at_i: Math.floor(now / 1000) }] };
+    if (h === 'en.wikipedia.org') return { mostread: { articles: [{ titles: { normalized: 'Mock Kitty' }, views: 250000, content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/Mock_Kitty' } } }] } };
+    if (h === 'api.coingecko.com' && p === '/api/v3/search/trending') return { coins: [{ item: { id: 'mockcoin', name: 'Mockcoin', symbol: 'MOCK' } }] };
     if (h === 'api.coingecko.com') return { data: { total_market_cap: { usd: 3.2e12 }, market_cap_change_percentage_24h_usd: -1.4, market_cap_percentage: { btc: 57.1 } } };
     if (h === 'trench.bot') return { total_bundles: 3, total_holding_percentage: 4.1, creator_analysis: { holding_percentage: 3, history: { total_coins_created: 2, rug_count: 0 } } };
     if (h === 'ipfs.mock') {
@@ -412,6 +488,7 @@
       const body = init.body ? JSON.parse(init.body) : null;
       const data = route(u, body, now());
       if (data === undefined) return new Response('not found', { status: 404 });
+      if (typeof data === 'string') return new Response(data, { status: 200, headers: { 'Content-Type': 'application/rss+xml' } });
       return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
     };
   };

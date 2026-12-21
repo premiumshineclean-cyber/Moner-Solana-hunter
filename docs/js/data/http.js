@@ -64,6 +64,9 @@ const limiters = {
   trench: new Limiter({ perMinute: 20, minIntervalMs: 1000 }),
   // CoinGecko's keyless API allows a few calls a minute; the app asks once per 30 min.
   coingecko: new Limiter({ perMinute: 10, minIntervalMs: 2000 }),
+  // Trend feeds (Google, Hacker News, Wikipedia) and Reddit, read by the server.
+  news: new Limiter({ perMinute: 30, minIntervalMs: 500 }),
+  reddit: new Limiter({ perMinute: 6, minIntervalMs: 5000 }),
   other: new Limiter({ perMinute: 30, minIntervalMs: 200 }),
 };
 
@@ -80,7 +83,7 @@ export class HttpError extends Error {
   }
 }
 
-export async function fetchJSON(url, { source = 'other', limiter = source, method = 'GET', body, headers = {}, timeoutMs = 15000, retries = 2, weight = 1 } = {}) {
+export async function fetchJSON(url, { source = 'other', limiter = source, method = 'GET', body, headers = {}, timeoutMs = 15000, retries = 2, weight = 1, as = 'json' } = {}) {
   let attempt = 0;
   for (;;) {
     await (limiters[limiter] || limiters.other).take(weight);
@@ -101,7 +104,7 @@ export async function fetchJSON(url, { source = 'other', limiter = source, metho
         record(source, false, { error: err.message });
         throw Object.assign(err, { final: true });
       }
-      const data = await res.json();
+      const data = as === 'text' ? await res.text() : await res.json();
       record(source, true, { latencyMs: Date.now() - started });
       return data;
     } catch (e) {
@@ -119,6 +122,8 @@ export async function fetchJSON(url, { source = 'other', limiter = source, metho
     }
   }
 }
+
+export const fetchText = (url, opts = {}) => fetchJSON(url, { ...opts, as: 'text' });
 
 const cache = new Map();
 export function cached(key, ttlMs, fn) {

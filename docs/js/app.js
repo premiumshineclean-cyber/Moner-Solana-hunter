@@ -7,6 +7,9 @@ import { state, subscribe, refreshAll, runPerps, runMemes, loadPositions, loadFn
 import { db } from './store.js';
 import { startMonitor } from './monitor.js';
 import * as home from './views/home.js';
+import * as hunt from './views/hunt.js';
+import * as liveView from './views/live.js';
+import * as trends from './views/trends.js';
 import * as perps from './views/perps.js';
 import * as perp from './views/perp.js';
 import * as memes from './views/memes.js';
@@ -22,12 +25,15 @@ import { syncRadar } from './radarRuntime.js';
 
 const view = (render, extra = {}) => ({ render, ...extra });
 const ROUTES = [
-  { re: /^#?\/?$/, tab: 'home', mod: home, name: 'home' },
+  { re: /^#?\/?$/, tab: 'home', mod: hunt, name: 'hunt' },
+  { re: /^#\/overview$/, tab: 'home', mod: home, name: 'overview' },
+  { re: /^#\/live$/, tab: 'more', mod: liveView, name: 'live' },
+  { re: /^#\/trends$/, tab: 'trends', mod: trends, name: 'trends' },
   { re: /^#\/perps$/, tab: 'perps', mod: perps, name: 'perps' },
   { re: /^#\/perp\/([^/]+)$/, tab: 'perps', mod: perp, name: 'perp', params: (m) => ({ coin: decodeURIComponent(m[1]) }) },
   { re: /^#\/memes$/, tab: 'memes', mod: memes, name: 'memes' },
   { re: /^#\/meme\/([^/]+)$/, tab: 'memes', mod: meme, name: 'meme', params: (m) => ({ mint: decodeURIComponent(m[1]) }) },
-  { re: /^#\/alerts$/, tab: 'alerts', mod: alerts, name: 'alerts' },
+  { re: /^#\/alerts$/, tab: 'more', mod: alerts, name: 'alerts' },
   { re: /^#\/more$/, tab: 'more', mod: view(more.renderMore), name: 'more' },
   { re: /^#\/settings$/, tab: 'more', mod: view(more.renderSettings, { changes: more.changes, actions: more.actions }), name: 'settings' },
   { re: /^#\/sources$/, tab: 'more', mod: view(more.renderSources, { actions: more.actions }), name: 'sources' },
@@ -155,13 +161,18 @@ subscribe((patch) => {
     drawRadar();
     return;
   }
+  // The watcher's snapshot only changes the screens that show it.
+  if (keys.every((k) => k === 'serverAt' || k === 'serverBusy')) {
+    if (['hunt', 'live', 'trends'].includes(current.name)) draw(false);
+    return;
+  }
   updateLive();
   if (keys.length === 1 && keys[0] === 'progress') {
     const el = document.getElementById('progress-text');
     if (el && state.progress) el.textContent = state.progress;
     return;
   }
-  if (['home', 'perps', 'memes', 'alerts', 'wallet'].includes(current.name)) draw(false);
+  if (['hunt', 'overview', 'perps', 'memes', 'alerts', 'wallet'].includes(current.name)) draw(false);
 });
 
 // Auto refresh while the app is on screen.

@@ -521,6 +521,12 @@ export function scoreLaunch(l, { now, minScore = 70 } = {}) {
   if (l.keyword) { s += 8; add('good', `يطابق كلمتك «${l.keyword}»`); }
   if (l.smartBuys?.length) { s += 12; add('good', `${l.smartBuys.length === 1 ? 'محفظة' : `${l.smartBuys.length} محافظ`} من قائمتك اشترت`); }
   if (l.news) { s += 5; add('good', l.news === 'boost' ? 'المشروع بيدفع ترويج على DexScreener' : 'المشروع عمل بروفايل على DexScreener مع روابطه'); }
+  // Set by the server: a world trend the name rides, and what its own record
+  // of past launches says about launches like this one.
+  const tb = Math.max(0, Math.min(8, Math.round(Number(l.trend?.boost) || 0)));
+  if (l.trend?.term && tb) { s += tb; add('good', `اسمها على ترند عالمي هلق: «${l.trend.term}» (${l.trend.sourceAr || 'الأخبار'})`); }
+  const ld = Math.max(-12, Math.min(12, Math.round(Number(l.learned?.delta) || 0)));
+  if (ld && typeof l.learned?.text === 'string') { s += ld; add(ld > 0 ? 'good' : 'warn', l.learned.text); }
 
   const m = l.market;
   if (m) {

@@ -18,7 +18,7 @@ function radarCard() {
 
 const FNG_AR = { 'Extreme Fear': 'خوف شديد', Fear: 'خوف', Neutral: 'محايد', Greed: 'طمع', 'Extreme Greed': 'طمع شديد' };
 
-function briefing() {
+export function briefing() {
   const btc = state.perps?.results?.find((r) => r.coin === 'BTC' && !r.error);
   const parts = [];
   if (btc) {
@@ -34,7 +34,7 @@ function briefing() {
 }
 
 // The whole market for context: total value, its one-day change, Bitcoin's share.
-function marketLine() {
+export function marketLine() {
   const g = state.global;
   if (!g) return '';
   const tr = g.mcapUsd >= 1e12;
@@ -43,7 +43,7 @@ function marketLine() {
 }
 
 // How far the mark price is from liquidation, in percent; null when unknown.
-function liqDist(p, results) {
+export function liqDist(p, results) {
   const scanned = results.find((r) => r.coin === p.coin)?.price;
   const mark = Number.isFinite(scanned) ? scanned : p.positionValue / Math.abs(p.size);
   return Number.isFinite(mark) && mark > 0 && p.liquidationPx > 0 ? (Math.abs(mark - p.liquidationPx) / mark) * 100 : null;

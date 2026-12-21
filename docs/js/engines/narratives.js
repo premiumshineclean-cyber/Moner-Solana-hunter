@@ -1,0 +1,324 @@
+// World trends for the launch hunt. Meme coins are named after whatever the
+// world is talking about, so the server reads public trend feeds (Google
+// Trends, Google News, Reddit, Hacker News, Wikipedia's most read, CoinGecko
+// and DexScreener trending) every few minutes and keeps, for every word and
+// two-word phrase, how much it is in the feeds now against its usual level.
+// A phrase that is suddenly everywhere is hot; a launch named after a hot
+// phrase gets a score boost and, if it is among the first few, an alert. Hot
+// phrases with no coin yet are the "before launch" list.
+//
+// Pure functions: the server fetches, these parse and count.
+import { normKey } from './radar.js';
+
+export const SRC_AR = {
+  gtrends: 'ترند جوجل',
+  gnews: 'أخبار جوجل',
+  reddit: 'ريديت',
+  hn: 'Hacker News',
+  wiki: 'الأكثر قراءة بويكيبيديا',
+  coingecko: 'الرائج بـ CoinGecko',
+  dexmetas: 'سرديات DexScreener',
+};
+
+const SRC_W = { gtrends: 3, gnews: 1.5, reddit: 1, hn: 1, wiki: 2, coingecko: 2, dexmetas: 2 };
+
+export const TREND = {
+  alpha: 1 / 144,        // baseline follows about a day of 10-minute ticks
+  warmTicks: 12,         // two hours of ticks before rising means anything
+  srcWindowMs: 6 * 3600_000,
+  freshMs: 6 * 3600_000,
+  keepTerms: 15000,
+  keepSeen: 4000,
+  firstLaunches: 3,      // alert for the first three coins on a phrase
+};
+
+export const STOP = new Set(`a an the and or but if then than so of to in on at by for from with without into onto over under about after before
+again against all also am are as be been being both can could did do does doing down during each few further had has have having he her here
+hers him his how i is it its itself just me more most my no nor not now off once only other our ours out own same she should some such that
+their theirs them they this those through too until up very was we were what when where which while who whom why will would you your yours
+says said say new news live update updates video videos watch photos photo report reports latest breaking today yesterday tomorrow week weeks
+year years day days month months time times first last next one two three four five six seven eight nine ten more most many much people man
+woman men women world amid could make makes made get gets got take takes took back like look looks know knows see sees use uses used want wants
+way ways may might must still even ever every need needs show shows shown via per vs inc ltd co com www http https html reddit post posts thread
+comment comments discussion question help anyone does dont doesnt didnt cant wont isnt arent im ive youre thats theres whats lets just really
+best top good bad big small high low old young long short free full part another around while near since among across along behind beyond
+official officials government state states city country countries company companies group groups team teams game games season seasons
+play plays player players win wins won lose loses lost match final finals league cup home away early late open close set sets end ends
+how-to guide review reviews deal deals sale sales price prices market markets stock stocks share shares percent million billion trillion`.split(/\s+/));
+
+// Words every second launch is named with: not a trend, whatever the feeds say.
+export const CRYPTO_GENERIC = new Set('coin coins token tokens pump pumps moon sol solana crypto meme memes inu cat cats dog dogs pepe frog based chad degen gm wagmi lfg bonk elon doge shib baby mini super mega the official real'.split(' '));
+
+export function normPhrase(s) {
+  return typeof s === 'string'
+    ? s.toLowerCase().normalize('NFKC').replace(/[\u2019']/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/\s+/g, ' ')
+    : '';
+}
+
+const isWord = (w) => w.length >= 3 && /\p{L}/u.test(w) && !STOP.has(w);
+
+// Unigrams and two-word phrases of a headline, without stop words.
+export function termsOf(title) {
+  const words = normPhrase(title).split(' ').filter(Boolean);
+  const out = new Set();
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (isWord(w)) out.add(w);
+    const nx = words[i + 1];
+    if (nx && isWord(w) && isWord(nx)) out.add(`${w} ${nx}`);
+  }
+  return [...out];
+}
+
+// --- feeds ---------------------------------------------------------------------
+
+const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+export function decodeXml(s) {
+  // Markup is removed before entities are decoded, so an escaped "<" in a
+  // title stays text.
+  return String(s || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&([a-z]+);/gi, (m, n) => ENT[n.toLowerCase()] ?? m)
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const tag = (block, name) => {
+  const m = block.match(new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, 'i'));
+  return m ? decodeXml(m[1]) : '';
+};
+
+export function parseTraffic(s) {
+  const m = String(s || '').replace(/,/g, '').match(/([\d.]+)\s*([kmb])?/i);
+  if (!m) return NaN;
+  const mult = { k: 1e3, m: 1e6, b: 1e9 }[(m[2] || '').toLowerCase()] || 1;
+  return Number(m[1]) * mult;
+}
+
+export function parseRss(xml) {
+  const items = [];
+  const re = /<item[\s>][\s\S]*?<\/item>/gi;
+  for (const block of String(xml || '').match(re) || []) {
+    const title = tag(block, 'title');
+    if (!title) continue;
+    const at = Date.parse(tag(block, 'pubDate'));
+    const news = [];
+    const nre = /<ht:news_item>([\s\S]*?)<\/ht:news_item>/gi;
+    let m;
+    while ((m = nre.exec(block))) news.push({ title: tag(m[1], 'ht:news_item_title'), url: tag(m[1], 'ht:news_item_url') });
+    items.push({ title, link: tag(block, 'link'), at: Number.isFinite(at) ? at : NaN, source: tag(block, 'source'), traffic: parseTraffic(tag(block, 'ht:approx_traffic')), news });
+  }
+  return items;
+}
+
+const safeLink = (u) => (typeof u === 'string' && /^https:\/\//i.test(u) ? u.slice(0, 400) : '');
+
+export function itemsFromGoogleTrends(xml, now) {
+  return parseRss(xml).map((x) => ({
+    src: 'gtrends',
+    title: x.title,
+    url: safeLink(x.news[0]?.url) || '',
+    headline: x.news[0]?.title || '',
+    at: Number.isFinite(x.at) ? x.at : now,
+    w: SRC_W.gtrends + (x.traffic > 0 ? Math.log10(x.traffic) / 2 : 0),
+    phrase: true,
+  }));
+}
+
+export function itemsFromGoogleNews(xml, now) {
+  return parseRss(xml).map((x) => {
+    let title = x.title;
+    if (x.source && title.endsWith(` - ${x.source}`)) title = title.slice(0, -(x.source.length + 3));
+    return { src: 'gnews', title, url: safeLink(x.link), at: Number.isFinite(x.at) ? x.at : now, w: SRC_W.gnews };
+  });
+}
+
+export function itemsFromReddit(json, now) {
+  return (json?.data?.children || [])
+    .map((c) => c?.data)
+    .filter((d) => d && !d.over_18 && typeof d.title === 'string')
+    .map((d) => ({
+      src: 'reddit',
+      title: d.title.slice(0, 300),
+      url: typeof d.permalink === 'string' ? `https://www.reddit.com${d.permalink}`.slice(0, 400) : '',
+      at: Number.isFinite(d.created_utc) ? d.created_utc * 1000 : now,
+      w: SRC_W.reddit + Math.log10(1 + Math.max(0, Number(d.ups) || 0)) / 4,
+    }));
+}
+
+export function itemsFromHN(json, now) {
+  return (json?.hits || [])
+    .filter((h) => typeof h?.title === 'string')
+    .map((h) => ({
+      src: 'hn',
+      title: h.title.slice(0, 300),
+      url: safeLink(h.url) || (h.objectID ? `https://news.ycombinator.com/item?id=${encodeURIComponent(h.objectID)}` : ''),
+      at: Number.isFinite(h.created_at_i) ? h.created_at_i * 1000 : now,
+      w: SRC_W.hn + Math.log10(1 + Math.max(0, Number(h.points) || 0)) / 4,
+    }));
+}
+
+const WIKI_SKIP = /^(main page|special:|wikipedia:|portal:|file:|help:|talk:|deaths in|list of|xxx|pornhub|xvideos|xnxx|\d{4}$)/i;
+export function itemsFromWiki(json, now) {
+  return (json?.mostread?.articles || [])
+    .map((a) => ({ title: a?.titles?.normalized || a?.normalizedtitle || '', views: Number(a?.views) || 0, url: a?.content_urls?.desktop?.page }))
+    .filter((a) => a.title && !WIKI_SKIP.test(a.title))
+    .slice(0, 40)
+    .map((a) => ({ src: 'wiki', title: a.title, url: safeLink(a.url), at: now, w: SRC_W.wiki + (a.views > 0 ? Math.log10(a.views) / 5 : 0), phrase: true }));
+}
+
+export function itemsFromCoinGecko(json, now) {
+  return (json?.coins || [])
+    .map((c) => c?.item)
+    .filter((i) => i && typeof i.name === 'string')
+    .map((i) => ({ src: 'coingecko', title: i.name.slice(0, 80), url: i.id ? `https://www.coingecko.com/en/coins/${encodeURIComponent(i.id)}` : '', at: now, w: SRC_W.coingecko, phrase: true }));
+}
+
+export function itemsFromDexMetas(list, now) {
+  return (Array.isArray(list) ? list : [])
+    .filter((m) => typeof m?.name === 'string')
+    .slice(0, 30)
+    .map((m) => ({ src: 'dexmetas', title: m.name.slice(0, 80), url: m.slug ? `https://dexscreener.com/metas/${encodeURIComponent(m.slug)}` : '', at: now, w: SRC_W.dexmetas, phrase: true }));
+}
+
+// --- counting --------------------------------------------------------------------
+
+export const emptyTrends = () => ({ v: 1, ticks: 0, terms: {}, updatedAt: 0, sources: {} });
+
+// One tick: `items` is everything the feeds hold right now. A term's heat is
+// the weight of the items that hold it; its baseline is the slow average of
+// that heat, so a word that is in the news every day never looks new.
+export function updateTrends(state, items, now, C = TREND) {
+  const st = state && state.v === 1 ? state : emptyTrends();
+  const heat = new Map();
+  const bySrc = {};
+  for (const it of items || []) {
+    bySrc[it.src] = (bySrc[it.src] || 0) + 1;
+    const terms = new Set(termsOf(it.title));
+    if (it.phrase) {
+      const p = normPhrase(it.title);
+      if (p.length >= 3 && !STOP.has(p)) terms.add(p);
+    }
+    for (const t of terms) {
+      const h = heat.get(t) || { w: 0, srcs: new Set(), sample: null };
+      h.w += it.w || 1;
+      h.srcs.add(it.src);
+      if (!h.sample || (it.w || 1) > h.sample.w) h.sample = { title: it.headline || it.title, url: it.url, src: it.src, w: it.w || 1 };
+      heat.set(t, h);
+    }
+  }
+  st.ticks += 1;
+  st.updatedAt = now;
+  st.sources = Object.fromEntries(Object.entries(bySrc).map(([k, n]) => [k, { n, at: now }]));
+  for (const [t, rec] of Object.entries(st.terms)) {
+    const h = heat.get(t);
+    rec.heat = h ? h.w : 0;
+    rec.rise = rec.heat / (rec.ema + 1);
+    rec.ema += C.alpha * (rec.heat - rec.ema);
+  }
+  for (const [t, h] of heat) {
+    const rec = (st.terms[t] ||= { first: now, ema: C.alpha * h.w, heat: h.w, rise: h.w, srcs: {}, sample: null, last: now });
+    rec.last = now;
+    for (const s of h.srcs) rec.srcs[s] = now;
+    rec.sample = { title: h.sample.title.slice(0, 200), url: h.sample.url, src: h.sample.src };
+  }
+  const names = Object.keys(st.terms);
+  if (names.length > C.keepTerms) {
+    names.sort((a, b) => (st.terms[a].last - st.terms[b].last) || (st.terms[a].ema - st.terms[b].ema));
+    for (const t of names.slice(0, names.length - C.keepTerms)) delete st.terms[t];
+  }
+  return st;
+}
+
+const diversity = (rec, now, C) => Object.values(rec.srcs).filter((at) => now - at <= C.srcWindowMs).length;
+
+// The hot phrases now, strongest first.
+export function hotTerms(state, now, { limit = 30, C = TREND } = {}) {
+  if (!state?.terms) return [];
+  const out = [];
+  for (const [term, r] of Object.entries(state.terms)) {
+    if (!(r.heat > 0)) continue;
+    const div = diversity(r, now, C);
+    const srcsNow = Object.keys(r.srcs).filter((s) => r.srcs[s] === r.last && r.last === state.updatedAt);
+    const trendFeed = srcsNow.some((s) => s === 'gtrends' || s === 'coingecko' || s === 'dexmetas');
+    const rising = r.heat >= 3 && div >= 2 && r.rise >= 2;
+    if (!rising && !trendFeed) continue;
+    const ageMs = now - r.first;
+    const novelty = ageMs <= C.freshMs ? 1 : ageMs <= 4 * C.freshMs ? 0.7 : 0.4;
+    const sources = Object.keys(r.srcs).filter((s) => now - r.srcs[s] <= C.srcWindowMs);
+    out.push({
+      term,
+      key: term.replace(/ /g, ''),
+      heat: r.heat,
+      rise: r.rise,
+      sources,
+      // CoinGecko and DexScreener trends are coins and coin categories already
+      // trading: shown as crypto narratives, never a reason to buy a namesake.
+      crypto: sources.every((s) => s === 'coingecko' || s === 'dexmetas'),
+      first: r.first,
+      fresh: ageMs <= C.freshMs,
+      sample: r.sample,
+      rank: r.heat * Math.min(r.rise, 10) * (1 + 0.5 * (div - 1)) * novelty,
+    });
+  }
+  // A single word inside a two-word phrase about as hot repeats it: keep the phrase.
+  out.sort((a, b) => b.rank - a.rank || b.term.length - a.term.length);
+  const phrases = out.filter((h) => h.term.includes(' '));
+  return out
+    .filter((h) => h.term.includes(' ') || !phrases.some((k) => k.term.split(' ').includes(h.term) && k.rank >= h.rank * 0.8))
+    .slice(0, limit);
+}
+
+export const warm = (state, C = TREND) => (state?.ticks || 0) >= C.warmTicks;
+
+// --- launches ----------------------------------------------------------------------
+
+export function launchKey(l, at) {
+  const name = normPhrase(l?.name);
+  return { at, mint: l?.mint, sym: normKey(l?.symbol), name: name.replace(/ /g, ''), words: name.split(' ').filter((w) => w.length >= 3) };
+}
+
+// How a launch's name meets a phrase: 'strong' when its ticker or whole name is
+// the phrase, 'word' when the phrase is one of its words or inside its name.
+export function nameMatch(k, hot) {
+  if (!k || !hot?.key || hot.key.length < 3) return null;
+  if (CRYPTO_GENERIC.has(hot.key)) return null;
+  if (k.sym === hot.key || k.name === hot.key) return 'strong';
+  if (hot.term.includes(' ')) return k.name.includes(hot.key) ? 'word' : null;
+  if (hot.key.length >= 4 && k.words.includes(hot.term)) return 'word';
+  if (hot.key.length >= 5 && k.name.includes(hot.key)) return 'word';
+  return null;
+}
+
+export function countLaunches(hot, recent, now, C = TREND) {
+  let n = 0;
+  for (const k of recent || []) if (now - k.at <= C.freshMs && nameMatch(k, hot)) n += 1;
+  return n;
+}
+
+// The trend a launch rides, with the score boost it earns: up to 8 points,
+// less for an old phrase and less again when many coins already ride it.
+export function matchLaunch(l, hot, recent, now, C = TREND) {
+  const k = launchKey(l, now);
+  let best = null;
+  for (const h of hot || []) {
+    if (h.crypto) continue;
+    const m = nameMatch(k, h);
+    if (!m) continue;
+    const others = countLaunches(h, recent, now, C);
+    const novelty = h.fresh ? 1 : (now - h.first) <= 4 * C.freshMs ? 0.7 : 0.4;
+    const boost = Math.round((m === 'strong' ? 8 : 5) * novelty / (1 + others / 5));
+    if (!best || boost > best.boost) {
+      best = { term: h.term, strength: m, boost: Math.max(0, Math.min(8, boost)), sources: h.sources, sourceAr: h.sources.map((s) => SRC_AR[s] || s).join('، '), sample: h.sample, rank: others + 1 };
+    }
+  }
+  return best;
+}
+
+// Hot phrases and the coins already riding them, for the "before launch" page.
+export function prelaunch(hot, recent, now, C = TREND) {
+  return (hot || []).filter((h) => !h.crypto).map((h) => ({ ...h, launches: countLaunches(h, recent, now, C), whyAr: h.sources.map((s) => SRC_AR[s] || s).join('، ') }));
+}

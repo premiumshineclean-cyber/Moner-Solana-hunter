@@ -14,11 +14,13 @@
 // (optional: otherwise the first private chat that messages the bot is kept),
 // NTFY_TOPIC (optional), HL_ADDRESS (optional: your Phantom EVM address, read
 // only). APP_URL overrides the app link in messages.
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanPerps } from '../docs/js/engines/perps.js';
 import { scanMemes } from '../docs/js/engines/memes.js';
+import { memePlan } from '../docs/js/engines/memePlan.js';
+import { ohlcv } from '../docs/js/data/solana.js';
 import { setFetch, relaxLimits } from '../docs/js/data/http.js';
 import { setCandleBackend } from '../docs/js/data/candleStore.js';
 import { strategyBoard, pausedIds } from '../docs/js/engines/scoreboard.js';
@@ -30,6 +32,7 @@ import { trackDelivered, collectOutcomes, settleOutcomes, digestDue, digestKey, 
 import { strategyById, tfLabel } from '../docs/js/ta/strategies.js';
 import * as f from '../docs/js/ui/format.js';
 import { crowdFit, btcAgainst } from '../docs/js/engines/context.js';
+import { dataDir, readJson, writeJson } from './store.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const QUALITY_RANK = { weak: 0, medium: 1, strong: 2 };
@@ -42,14 +45,10 @@ export function loadConfig() {
   return JSON.parse(readFileSync(resolve(here, 'config.json'), 'utf8'));
 }
 
-function loadState(file) {
-  try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return { seen: {} }; }
-}
+const loadState = (file) => readJson(file, null) || { seen: {} };
+const saveState = (file, state) => writeJson(file, state);
 
-function saveState(file, state) {
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(state));
-}
+export const stateFileOf = (env = process.env) => resolve(env.STATE_FILE || resolve(dataDir(env).dir, 'state.json'));
 
 export function appUrl(env = process.env) {
   if (env.APP_URL) return env.APP_URL.replace(/\/?$/, '/');
@@ -101,6 +100,22 @@ export function memeMessage(r, url) {
 
 export const perpKey = (r) => `perp|${r.coin}|${r.signal.strategy}|${r.signal.time}`;
 
+// The meme scan plans without candles, so none of its coins has an entry zone.
+// The best ones that passed or nearly passed the safety screen get their
+// 5-minute chart and a real plan: where the zone is, and whether the price is in it.
+export async function chartMemes(memes, settings = {}, limit = 8) {
+  const rows = (memes?.rows || []).filter((r) => r.pairAddress && (r.screen?.level === 'passed' || r.screen?.level === 'caution')).slice(0, limit);
+  let n = 0;
+  for (const r of rows) {
+    try {
+      const candles = await ohlcv(r.pairAddress, { timeframe: 'minute', aggregate: 5, limit: 288 });
+      r.plan = memePlan({ price: r.priceUsd, candles, pair: r.pair, screenLevel: r.screen.level, settings });
+      n += 1;
+    } catch (e) { console.warn(`chart ${r.symbol} failed: ${e.message}`); }
+  }
+  return n;
+}
+
 // New perp signals and meme entries not sent before. Read-only: the caller marks
 // what was actually delivered, so a failed send is retried on the next run.
 export function collectMessages({ perps, memes, config, state, url, now = Date.now() }) {
@@ -128,12 +143,26 @@ export function markSeen(state, keys, now = Date.now()) {
   for (const [k, t] of Object.entries(seen)) if (t < cutoff) delete seen[k];
 }
 
+// The chat the server's command bot linked (monitor/telegram.mjs). While that
+// bot polls for messages, nothing else may call getUpdates: Telegram allows
+// one reader per bot, and a second one would take its messages.
+const tg = { owner: null, polling: false };
+export function setTelegramOwner(owner, polling = tg.polling) {
+  tg.owner = owner ? String(owner) : null;
+  tg.polling = Boolean(polling);
+}
+
 // The chat that may receive alerts: TELEGRAM_CHAT_ID when set, otherwise the
 // first private chat that messaged the bot, remembered in the state so a
 // stranger who finds the bot later cannot take the alerts over.
 async function telegramChatId(token, state) {
   if (process.env.TELEGRAM_CHAT_ID) return process.env.TELEGRAM_CHAT_ID;
   if (state.telegramChatId) return state.telegramChatId;
+  if (tg.owner) {
+    state.telegramChatId = tg.owner;
+    return tg.owner;
+  }
+  if (tg.polling) return null;
   const res = await fetch(`https://api.telegram.org/bot${token}/getUpdates`).then((x) => x.json()).catch(() => ({}));
   const chat = (res.result || []).map((u) => (u.message || u.edited_message)?.chat).find((c) => c?.type === 'private');
   if (!chat) return null;
@@ -166,7 +195,7 @@ export async function main(argv) {
   const args = new Set(argv);
   const dry = args.has('--dry-run');
   const fixtures = args.has('--fixtures');
-  const stateFile = resolve(process.env.STATE_FILE || resolve(here, '../.monitor-state/state.json'));
+  const stateFile = stateFileOf();
   const config = loadConfig();
   if (fixtures) {
     await import('../tests/mock-api.js');
@@ -189,6 +218,7 @@ export async function main(argv) {
   if (config.memes.enabled) {
     try {
       memes = await scanMemes({ settings: config.memes, onProgress: (m) => console.log(m) });
+      console.log(`charted ${await chartMemes(memes, config.memes)} meme(s)`);
     } catch (e) { console.warn('meme scan failed:', e.message); }
   }
   if (!perps && !memes) process.exitCode = 1;
@@ -237,16 +267,25 @@ export async function main(argv) {
       if (await deliver(it.text, state)) delivered.push(...keysOf(it));
     }
   }
-  if (dry) return;
+  if (dry) return { perps, memes, state };
   markSeen(state, delivered, now);
-  // Every signal that went out is followed as a paper trade, so it gets a result.
+  // Every valid signal is followed as a paper trade, sent or not, so the
+  // server's track record does not depend on Telegram. Only the results of
+  // signals that went out are reported.
   const sent = new Set(delivered);
-  trackDelivered(state, (perps?.results || []).filter((r) => r.signal && sent.has(perpKey(r))), now);
+  const valid = (perps?.results || []).filter((r) => r.signal?.status === 'valid' && r.plan
+    && (QUALITY_RANK[r.quality] ?? 0) >= (QUALITY_RANK[config.minQuality] ?? 1));
+  trackDelivered(state, valid, now);
+  for (const t of state.tracked || []) {
+    const key = `perp|${t.id}`;
+    if (!t.sent) t.sent = sent.has(key) || Boolean(state.seen?.[key]);
+  }
   settleOutcomes(state, delivered);
   // The positions snapshot moves on only once its messages went out, so an
   // opened or closed position is announced again if sending failed.
   if (positions && positions.items.every((it) => sent.has(it.key))) state.pos = positions.snapshot;
   if (!fixtures) saveState(stateFile, state);
+  return { perps, memes, state };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
