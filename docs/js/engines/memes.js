@@ -94,7 +94,8 @@ export async function screenToken(row, { manual, useTrench = true } = {}) {
   let tr = null;
   const errors = [];
   try { rug = await rugReport(row.mint); } catch (e) { errors.push(`RugCheck: ${e.message}`); }
-  if (useTrench && row.dexId === 'pumpfun') {
+  // trench.bot reads a pump.fun launch's bundles, also after it graduates.
+  if (useTrench && (row.dexId === 'pumpfun' || /pump$/.test(row.mint || ''))) {
     try { tr = await trench(row.mint); } catch { /* optional source */ }
   }
   const built = buildScreenInput({ rug, pair: row.pair, trench: tr, manual });

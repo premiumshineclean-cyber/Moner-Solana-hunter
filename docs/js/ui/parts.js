@@ -126,6 +126,18 @@ export function memeRow(r) {
     </a>`;
 }
 
+// A safety screen's verdict and reasons: the launch page shows it when the
+// on-chain check could not measure a launch.
+export function screenDetails(sc) {
+  const list = (title, xs, cls) => (xs?.length ? html`<h3>${title}</h3><ul class="list-flags ${cls}">${xs.map((x) => html`<li>${x}</li>`)}</ul>` : '');
+  return html`
+    <p>${verdict(sc)} <b>${sc.ar?.verdict || ''}</b></p>
+    ${list('علامات خطر', sc.ar?.hard_red_flags, 'flag-fail')}
+    ${list('تحذيرات', sc.ar?.warnings, 'flag-warn')}
+    ${list('حقول أساسية مجهولة', sc.ar?.unknown_required, '')}
+    <p class="fine">من RugCheck وtrench.bot، نفس فحص قسم الميم. فُحص ${f.ago(sc.checkedAt)}.</p>`;
+}
+
 export function progressLine(text) {
   return html`<div class="progress" role="status"><span class="spinner" aria-hidden="true"></span><span id="progress-text">${text || 'جاري الفحص…'}</span></div>`;
 }

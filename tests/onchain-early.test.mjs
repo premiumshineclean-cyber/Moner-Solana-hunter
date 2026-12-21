@@ -127,3 +127,132 @@ test('how far back a check pages, and how many early trades it reads, are settin
   assert.ok(s.forensicsPages > 3, 'the server pages further back than the phone');
   assert.ok(s.forensicsMaxTx > 20, 'and reads more early trades');
 });
+
+// The mock, except that the newest page of the token's history is a full page of
+// later trades: its creation is on the page before it.
+function oneFullPage() {
+  const base = globalThis.createMockFetch();
+  const calls = [];
+  setFetch(async (url, init) => {
+    const body = init?.body ? JSON.parse(init.body) : null;
+    if (body?.method !== 'getSignaturesForAddress' || body.params[0] !== good.mint) return base(url, init);
+    calls.push(body.params);
+    if (!body.params[1]?.before) return json({ jsonrpc: '2.0', id: body.id, result: Array.from({ length: 1000 }, (_, i) => ({ signature: `later-${i}`, slot: 5000 - i, err: null })) });
+    return base(url, init);
+  });
+  return calls;
+}
+
+// The mock, except that the node fails the first `fails` reads of the token's
+// history; `reads` records each read.
+function failingReads(fails) {
+  const base = globalThis.createMockFetch();
+  const reads = [];
+  let left = fails;
+  setFetch(async (url, init) => {
+    const body = init?.body ? JSON.parse(init.body) : null;
+    if (body?.method === 'getSignaturesForAddress' && body.params[0] === good.mint) {
+      reads.push(body.params);
+      if (left > 0) {
+        left -= 1;
+        return json({ jsonrpc: '2.0', id: body.id, error: { code: -32005, message: 'node is behind' } });
+      }
+    }
+    return base(url, init);
+  });
+  return reads;
+}
+
+test('an early read pages back to the creation when the token already has a full page of trades', async () => {
+  const calls = oneFullPage();
+  try {
+    const r = await earlySignatures(good.mint, { creation: created, pages: 3 });
+    assert.equal(r.complete, true, JSON.stringify(r).slice(0, 300));
+    assert.equal(r.reason, 'ok');
+    assert.ok(r.early.some((s) => s.signature === created), 'the creation is in the read');
+    assert.ok(r.early.every((s) => s.slot <= 1003), 'later trades are not early');
+    assert.equal(calls.length, 2, 'one page back');
+    assert.equal(calls[1][1].before, 'later-999');
+    assert.equal(calls[1][1].commitment, 'confirmed');
+  } finally {
+    setFetch(globalThis.createMockFetch());
+  }
+});
+
+test('an early read stops after its pages and says why it did not reach the creation', async () => {
+  const pages = busyChain();
+  try {
+    const r = await earlySignatures(good.mint, { creation: created, pages: 2 });
+    assert.equal(r.complete, false);
+    assert.equal(r.reason, 'busy');
+    assert.equal(pages.length, 2, 'no more than its pages');
+  } finally {
+    setFetch(globalThis.createMockFetch());
+  }
+  recording();
+  try {
+    assert.equal((await earlySignatures(good.mint, { creation: 'someone-else-create' })).reason, 'missing');
+    assert.equal((await earlySignatures(good.mint, { creation: created })).reason, 'ok');
+  } finally {
+    setFetch(globalThis.createMockFetch());
+  }
+});
+
+test('the live radar reads a launch again once when the node fails, and counts how its reads went', async () => {
+  const reads = failingReads(1);
+  setSocketFactory((url) => new globalThis.MockWebSocket(url));
+  // A threshold no launch reaches, so no check reads the history too.
+  const radar = createRadar({ getSettings: () => ({ radarMinScore: 95, radarAlerts: false }), throttleMs: 5, earlyMs: 30, earlyRetryMs: 60 });
+  radar.start();
+  try {
+    await sleep(600);
+    const l = radar.get(good.mint);
+    assert.ok(l.earlySigs?.length > 0, 'the second read reached the creation');
+    assert.equal(reads.length, 2, 'read twice');
+    assert.equal(l.early, 'ok');
+    const e = radar.status().early;
+    assert.ok(e.tried >= 1 && e.ok >= 1, JSON.stringify(e));
+    assert.equal(e.failed, 0, JSON.stringify(e));
+    assert.ok(e.ok + e.busy + e.missing + e.failed <= e.tried, JSON.stringify(e));
+  } finally {
+    radar.stop();
+    setFetch(globalThis.createMockFetch());
+  }
+});
+
+test('a launch whose early read fails twice is counted as failed and not read a third time', async () => {
+  const reads = failingReads(5);
+  setSocketFactory((url) => new globalThis.MockWebSocket(url));
+  const radar = createRadar({ getSettings: () => ({ radarMinScore: 95, radarAlerts: false }), throttleMs: 5, earlyMs: 30, earlyRetryMs: 60 });
+  radar.start();
+  try {
+    await sleep(600);
+    const l = radar.get(good.mint);
+    assert.equal(l.earlySigs, undefined);
+    assert.equal(reads.length, 2, 'one retry only');
+    assert.equal(l.early, 'failed');
+    assert.ok(radar.status().early.failed >= 1);
+  } finally {
+    radar.stop();
+    setFetch(globalThis.createMockFetch());
+  }
+});
+
+test('a launch already too busy for its early read is counted as busy and not read again', async () => {
+  const pages = busyChain();
+  setSocketFactory((url) => new globalThis.MockWebSocket(url));
+  const radar = createRadar({ getSettings: () => ({ radarMinScore: 95, radarAlerts: false, forensicsPages: 2 }), throttleMs: 5, earlyMs: 30, earlyRetryMs: 60 });
+  radar.start();
+  try {
+    await sleep(600);
+    const l = radar.get(good.mint);
+    assert.equal(l.early, 'busy');
+    assert.equal(l.earlySigs, undefined);
+    const e = radar.status().early;
+    assert.equal(e.busy, e.tried, JSON.stringify(e));
+    assert.equal(pages.length, 2 * e.tried, 'two pages per launch, no second read');
+  } finally {
+    radar.stop();
+    setFetch(globalThis.createMockFetch());
+  }
+});

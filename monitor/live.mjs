@@ -35,9 +35,16 @@ export function radarLine(status, launches, now) {
   const done = launches.filter((l) => l.forensics && !l.forensics.running);
   const n = (f) => done.filter((l) => f(l.forensics)).length;
   const hour = launches.filter((l) => l.seen === 'created' && now - l.createdAt < 3_600_000).length;
+  const promising = launches.filter((l) => l.verdict === 'promising');
+  const e = { tried: 0, ok: 0, busy: 0, missing: 0, failed: 0, ...status.early };
+  const screened = launches.filter((l) => l.safety && !l.safety.running);
+  const sc = (f) => screened.filter((l) => f(l.safety)).length;
+  const level = (v) => sc((x) => !x.error && x.level === v);
   return `radar: ${status.state}, ${status.counts?.create ?? 0} created since start, ${hour} in the last hour, `
-    + `${launches.filter((l) => l.verdict === 'promising').length} promising, early reads ${launches.filter((l) => l.earlySigs?.length).length}; `
-    + `checks ${done.length} (complete ${n((z) => !z.error && !z.tooMany && !z.partial)}, partial ${n((z) => !z.error && !z.tooMany && z.partial)}, too many ${n((z) => z.tooMany)}, failed ${n((z) => z.error)})`;
+    + `${promising.length} promising (${promising.filter((l) => l.seen === 'migrated').length} first seen graduating), `
+    + `early reads ok ${e.ok} of ${e.tried} (busy ${e.busy}, missing ${e.missing}, failed ${e.failed}); `
+    + `checks ${done.length} (complete ${n((z) => !z.error && !z.tooMany && !z.partial)}, partial ${n((z) => !z.error && !z.tooMany && z.partial)}, too many ${n((z) => z.tooMany)}, failed ${n((z) => z.error)}); `
+    + `safety screens ${screened.length} (passed ${level('passed')}, caution ${level('caution')}, incomplete ${level('incomplete')}, avoid ${level('avoid')}, failed ${sc((x) => x.error)})`;
 }
 
 export function radarSettings(env = process.env, config = {}) {

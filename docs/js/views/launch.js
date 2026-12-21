@@ -6,7 +6,7 @@ import { db, setSettings } from '../store.js';
 import { radar } from '../radarRuntime.js';
 import { STAGE_AR, VERDICT_AR, SNIPE_SLOTS, CHECK_WHY_AR, PUMP, checklist, shortAddr, isAddress } from '../engines/radar.js';
 import { rerender, currentHash } from '../ui/bus.js';
-import { progressLine, errorNote, disclaimer } from '../ui/parts.js';
+import { progressLine, errorNote, disclaimer, screenDetails } from '../ui/parts.js';
 
 let v = { mint: null, loading: false, error: null };
 
@@ -45,8 +45,8 @@ function forensicsPanel(l) {
     </div>`;
   }
   if (z.running) return progressLine('عم يقرأ أول البلوكات على السلسلة…');
-  if (z.error) return errorNote(z.error, 'launch-inspect');
-  if (z.tooMany) return html`<div class="note">العملة فيها أكثر من ${z.txCount} عملية: قديمة أو نشطة كثير لنلاقي بلوك إنشائها. افحص البنادل على Bubblemaps أو GMGN من الروابط تحت.</div>`;
+  if (z.error) return html`${errorNote(z.error, 'launch-inspect')}${safetyPanel(l)}`;
+  if (z.tooMany) return html`<div class="note">العملة فيها أكثر من ${z.txCount} عملية: قديمة أو نشطة كثير لنلاقي بلوك إنشائها، فجرّبنا فحص قسم الميم بدالها (تحت). البنادل كمان على Bubblemaps أو GMGN من الروابط تحت.</div>${safetyPanel(l)}`;
   return html`
     <dl class="kv panel">
       <dt>بلوك الإنشاء</dt><dd>${z.bundleTx} عملية؛ ${z.bundlers} محفظة غير المطوّر اشترت <b class="num ${z.bundlePct >= 10 ? 'short-t' : ''}">${pct(z.bundlePct)}</b></dd>
@@ -56,6 +56,15 @@ function forensicsPanel(l) {
     </dl>
     ${z.partial ? html`<p class="fine">ما قدرنا نقرأ كل العمليات (حد الـ RPC): النسب «على الأقل».</p>` : ''}
     <p class="fine">فُحص ${f.ago(z.checkedAt)}. <button class="btn small" data-act="launch-inspect">أعد الفحص</button></p>`;
+}
+
+// The meme safety screen, for a launch the on-chain check could not measure.
+function safetyPanel(l) {
+  const sc = l.safety;
+  if (!sc) return '';
+  if (sc.running) return progressLine('عم يفحصها على RugCheck وtrench.bot…');
+  if (sc.error) return html`<p class="fine">الفحص الأمني ما اكتمل: ${sc.error}</p>`;
+  return screenDetails(sc);
 }
 
 function planSection(l) {

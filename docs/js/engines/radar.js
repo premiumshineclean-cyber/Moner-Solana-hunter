@@ -552,6 +552,16 @@ export function scoreLaunch(l, { now, minScore = 70 } = {}) {
     }
   }
 
+  // The meme safety screen (RugCheck and trench.bot), for a launch the chain
+  // check could not measure. Its words: passed the screen, or failed in what.
+  const sf = l.safety;
+  if (sf?.level) {
+    const two = (xs) => (xs || []).filter(Boolean).slice(0, 2).join(' ');
+    if (sf.level === 'avoid') { s -= 30; add('danger', `فشلت في الفحص الأمني: ${two(sf.ar?.hard_red_flags)}`); } else if (sf.level === 'caution') { s -= 8; add('warn', `الفحص الأمني نبّه: ${two(sf.ar?.warnings)} ادخل بحجم صغير بس.`); } else if (sf.level === 'incomplete') {
+      add('info', `الفحص الأمني ناقص: ما عرفنا ${(sf.ar?.unknown_required || []).slice(0, 3).join('، ')}`);
+    } else if (sf.level === 'passed') { s += 6; add('good', 'اجتازت الفحص الأمني (RugCheck)'); }
+  }
+
   const score = Math.max(0, Math.min(100, Math.round(s)));
   const danger = flags.some((x) => x.level === 'danger');
   const verdict = danger ? 'danger' : score >= minScore ? 'promising' : score >= 50 ? 'watch' : 'weak';

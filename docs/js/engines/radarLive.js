@@ -4,6 +4,8 @@
 import { fetchJSON } from '../data/http.js';
 import { openStream } from '../data/pumpportal.js';
 import { launchForensics, walletBuys, earlySignatures } from '../data/chain.js';
+import { pairsFor } from '../data/solana.js';
+import { screenToken, toRow } from './memes.js';
 import * as R from './radar.js';
 
 const DS = 'https://api.dexscreener.com';
@@ -14,14 +16,17 @@ const AUTO_CHECK_MS = 30 * 60_000;
 // How long after its creation a launch's first blocks are read: its creation
 // slot and the next three are confirmed by then, and few trades have followed.
 const EARLY_READ_MS = 12_000;
+// A read the node failed, or one that did not find the creation yet, is tried
+// once more this long after.
+const EARLY_RETRY_MS = 30_000;
 
-export function createRadar({ getSettings, onChange = () => {}, onAlert = () => {}, history = null, now = () => Date.now(), timers = globalThis, throttleMs = 1000, earlyMs = EARLY_READ_MS } = {}) {
+export function createRadar({ getSettings, onChange = () => {}, onAlert = () => {}, history = null, now = () => Date.now(), timers = globalThis, throttleMs = 1000, earlyMs = EARLY_READ_MS, earlyRetryMs = EARLY_RETRY_MS } = {}) {
   const launches = new Map();
   let hist = R.loadHistory(history?.load?.());
   const news = [];
   const alerts = [];
   const raw = [];
-  const status = { state: 'idle', counts: { create: 0, migrate: 0, other: 0 }, startedAt: 0, lastAt: 0, wait: 0, reason: '' };
+  const status = { state: 'idle', counts: { create: 0, migrate: 0, other: 0 }, early: { tried: 0, ok: 0, busy: 0, missing: 0, failed: 0 }, startedAt: 0, lastAt: 0, wait: 0, reason: '' };
   const lastSig = {};
   const fired = new Set();
   const metaQueue = [];
@@ -74,10 +79,15 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
     return [l.name, good, bad ? `انتبه: ${bad.text}` : '', 'افتحها لتشوف خطة الدخول والخروج.'].filter(Boolean).join(' — ');
   }
 
+  // What the safety screen found, for a launch the chain check could not measure.
+  const SCREEN_NOTE = { passed: ' ✓ اجتازت الفحص الأمني', caution: ' (الفحص الأمني نبّه: حجم صغير بس)', incomplete: ' (الفحص الأمني ناقص)' };
+
   function maybeScoreAlert(l) {
-    if (l.verdict !== 'promising' || !l.forensics || l.forensics.running) return;
+    if (l.verdict !== 'promising' || !l.forensics || l.forensics.running || l.safety?.running) return;
     const fz = l.forensics;
-    const note = fz.error ? ' (فحص السلسلة ما اكتمل)' : fz.tooMany ? ' (ما انفحصت السلسلة: عمليات كتير)' : fz.partial ? ' (فحص السلسلة ناقص)' : ' ✓ فحص السلسلة';
+    const screened = !l.safety?.error && SCREEN_NOTE[l.safety?.level];
+    const note = (fz.error || fz.tooMany) && screened ? screened
+      : fz.error ? ' (فحص السلسلة ما اكتمل)' : fz.tooMany ? ' (ما انفحصت السلسلة: عمليات كتير)' : fz.partial ? ' (فحص السلسلة ناقص)' : ' ✓ فحص السلسلة';
     alert(l, 'score', `🎯 ${l.symbol || R.shortAddr(l.mint)}: إطلاق واعد ${l.score}/100${note}`, summary(l), 'good');
   }
 
@@ -128,15 +138,28 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
   // A launch's first blocks, read a few seconds after it is created while it
   // still has few trades. A promising launch is usually checked later, when it
   // has thousands, too many to page back to its creation; the check uses this.
-  function readEarly(l) {
+  // Each launch ends as ok, busy (too many trades already), missing (the node
+  // had not caught up) or failed; without its read the check pages instead.
+  function readEarly(l, retry = false) {
+    if (!retry) status.early.tried += 1;
     const id = timers.setTimeout(async () => {
       earlyTimers.delete(id);
       if (launches.get(l.mint) !== l || l.earlySigs) return;
+      let reason = 'failed';
       try {
-        const r = await earlySignatures(l.mint, { creation: l.signature, rpcUrl: settings().rpcUrl });
+        const s = settings();
+        const r = await earlySignatures(l.mint, { creation: l.signature, rpcUrl: s.rpcUrl, pages: Number(s.forensicsPages) || 3 });
         if (r.complete) l.earlySigs = r.early;
-      } catch { /* the check falls back to paging through the history */ }
-    }, earlyMs);
+        reason = r.complete ? 'ok' : r.reason === 'busy' ? 'busy' : 'missing';
+      } catch { /* counted as failed */ }
+      if (!stream || launches.get(l.mint) !== l) return;
+      if (!retry && (reason === 'failed' || reason === 'missing')) {
+        readEarly(l, true);
+        return;
+      }
+      l.early = reason;
+      status.early[reason] += 1;
+    }, retry ? earlyRetryMs : earlyMs);
     earlyTimers.add(id);
   }
 
@@ -294,6 +317,13 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
     } catch (e) {
       l.forensics = { error: e?.message || 'تعذّر الفحص', checkedAt: now() };
     }
+    if (l.forensics.tooMany || l.forensics.error) {
+      l.safety = { running: true };
+      l.safety = await safetyScreen(l);
+    } else {
+      // Measured on chain this time: an earlier screen no longer stands in for it.
+      delete l.safety;
+    }
     checkBusy = false;
     rescore(l);
     if (l.forensics.devSold && (l.opened || l.trackedDev || l.keyword || l.smartBuys?.length)) {
@@ -302,6 +332,22 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
     changed();
     done(l.forensics);
     runChecks();
+  }
+
+  // A launch the chain check could not measure (too many trades to reach its
+  // creation, as with most coins that graduated before the radar saw them, or
+  // the node failing) gets the meme section's safety screen: RugCheck and
+  // trench.bot on its most traded pair.
+  async function safetyScreen(l) {
+    try {
+      const pair = (await pairsFor([l.mint])).get(l.mint);
+      if (!pair) return { error: 'ما لقينا زوج تداول على DexScreener', checkedAt: now() };
+      const r = await screenToken(toRow(pair));
+      if (!r.sources || !Object.values(r.sources).includes('rugcheck')) return { error: r.errors?.[0] || 'RugCheck ما جاوب', checkedAt: now() };
+      return { level: r.screen.level, ar: r.screen.ar, checkedAt: now() };
+    } catch (e) {
+      return { error: e?.message || 'تعذّر الفحص الأمني', checkedAt: now() };
+    }
   }
 
   // A token opened from a link or a news item: read it from DexScreener.
@@ -385,7 +431,7 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
     news: () => news,
     alerts: () => alerts,
     raw: () => raw,
-    status: () => ({ ...status, counts: { ...status.counts } }),
+    status: () => ({ ...status, counts: { ...status.counts }, early: { ...status.early } }),
     inspect,
     lookup,
     open(mint) {

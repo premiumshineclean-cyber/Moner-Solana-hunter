@@ -69,18 +69,36 @@ export const resetRpcPreference = () => { preferred = 0; };
 // SNIPE_SLOTS slots, newest first. The read is complete only when it reaches
 // the creation: a full page, or one without the creation transaction (when its
 // signature is known), is not.
-export async function earlySignatures(mint, { creation = '', rpcUrl = '' } = {}) {
+export async function earlySignatures(mint, { creation = '', rpcUrl = '', pages = 3 } = {}) {
   if (!isAddress(mint)) throw new Error('عنوان العملة غير صالح');
   const rpc = rpcClient(rpcUrl);
-  const page = await rpc('getSignaturesForAddress', [mint, { limit: 1000, commitment: 'confirmed' }]);
-  const none = { complete: false, early: [] };
-  if (!Array.isArray(page) || !page.length || page.length >= 1000) return none;
-  if (creation && !page.some((s) => s?.signature === creation)) return none;
-  const ok = page.filter((s) => s && !s.err && Number.isFinite(s.slot));
-  if (!ok.length) return none;
+  // Newest first: page back until a page is not full, which means the token's
+  // first trade is in it, or the pages run out.
+  const all = [];
+  let before;
+  let reached = false;
+  for (let p = 0; p < Math.max(1, pages); p++) {
+    const page = await rpc('getSignaturesForAddress', [mint, before ? { limit: 1000, before, commitment: 'confirmed' } : { limit: 1000, commitment: 'confirmed' }]);
+    if (!Array.isArray(page) || !page.length) {
+      reached = all.length > 0;
+      break;
+    }
+    all.push(...page);
+    if (page.length < 1000) {
+      reached = true;
+      break;
+    }
+    before = page[page.length - 1].signature;
+  }
+  const none = (reason) => ({ complete: false, early: [], reason });
+  if (all.length && !reached) return none('busy');
+  // Nothing yet, or no creation in it: the node has not caught up with the token.
+  if (!all.length || (creation && !all.some((s) => s?.signature === creation))) return none('missing');
+  const ok = all.filter((s) => s && !s.err && Number.isFinite(s.slot));
+  if (!ok.length) return none('missing');
   const first = Math.min(...ok.map((s) => s.slot));
   const early = ok.filter((s) => s.slot <= first + SNIPE_SLOTS).map((s) => ({ signature: s.signature, slot: s.slot, err: null }));
-  return { complete: true, early };
+  return { complete: true, early, reason: 'ok' };
 }
 
 // The first blocks of a young token. With `earlySigs` (from earlySignatures) it
