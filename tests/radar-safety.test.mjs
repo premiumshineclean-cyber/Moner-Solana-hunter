@@ -10,7 +10,7 @@ import { setSocketFactory } from '../docs/js/data/pumpportal.js';
 import { createRadar } from '../docs/js/engines/radarLive.js';
 import { scoreLaunch, stubLaunch } from '../docs/js/engines/radar.js';
 import { screenToken, toRow } from '../docs/js/engines/memes.js';
-import { pairsFor } from '../docs/js/data/solana.js';
+import { pairsFor, resumeTrench } from '../docs/js/data/solana.js';
 
 relaxLimits();
 const good = globalThis.MOCK_LAUNCHES.find((x) => x.key === 'good');
@@ -24,6 +24,7 @@ const AUTH = 'Auth11111111111111111111111111111111111111';
 // comes `delay` ms late. Returns the hosts asked, in order.
 function busy({ rug, delay = 0, failHosts = [] } = {}) {
   clearCache();
+  resumeTrench();
   const base = globalThis.createMockFetch({ failHosts });
   const hosts = [];
   let n = 0;
@@ -220,4 +221,28 @@ test('a launch page lists what the safety screen failed on, warned about and cou
   assert.match(out, /حقول أساسية مجهولة/);
   assert.match(out, /RugCheck/);
   assert.ok(!out.includes('آمنة'));
+});
+
+test('after trench.bot fails, screens leave it alone for a while instead of waiting on it each time', async () => {
+  const { resumeTrench } = await import('../docs/js/data/solana.js');
+  resumeTrench();
+  clearCache();
+  const hosts = [];
+  const base = globalThis.createMockFetch({ failHosts: ['trench.bot'] });
+  setFetch((url, init) => { hosts.push(new URL(url).hostname); return base(url, init); });
+  const asked = () => hosts.filter((h) => h === 'trench.bot').length;
+  try {
+    const pair = (await pairsFor([good.mint])).get(good.mint);
+    const a = await screenToken(toRow(pair));
+    assert.equal(asked(), 1);
+    assert.equal(a.screen.level, 'incomplete', 'bundles unknown without trench.bot');
+    await screenToken({ ...toRow(pair), mint: M.pass });
+    assert.equal(asked(), 1, 'not asked again while paused');
+    resumeTrench();
+    await screenToken({ ...toRow(pair), mint: M.moon });
+    assert.equal(asked(), 2, 'asked again once resumed');
+  } finally {
+    resumeTrench();
+    setFetch(globalThis.createMockFetch());
+  }
 });

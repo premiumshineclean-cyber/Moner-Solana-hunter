@@ -95,7 +95,22 @@ export async function jupTokens(mints, apiKey) {
 }
 
 // Optional: bundle and creator history for pump.fun launches.
-export const trench = (mint) => cached(`trench:${mint}`, 10 * 60_000, () => fetchJSON(`https://trench.bot/api/bundle/bundle_advanced/${mint}`, { source: 'trench', retries: 0, timeoutMs: 12000 }));
+// trench.bot is optional, and at times it does not answer at all (from some
+// servers every request runs into the timeout). After a failure it is left
+// alone for a while instead of holding every screen for its timeout; a coin it
+// does not know (404) is no failure.
+const TRENCH_PAUSE_MS = 15 * 60_000;
+let trenchPausedUntil = 0;
+export const resumeTrench = () => { trenchPausedUntil = 0; };
+export const trench = (mint) => cached(`trench:${mint}`, 10 * 60_000, async () => {
+  if (Date.now() < trenchPausedUntil) throw new Error('trench.bot متوقف مؤقتاً بعد ما فشل');
+  try {
+    return await fetchJSON(`https://trench.bot/api/bundle/bundle_advanced/${mint}`, { source: 'trench', retries: 0, timeoutMs: 12000 });
+  } catch (e) {
+    if (!(e.status >= 400 && e.status < 500) || e.status === 403 || e.status === 429) trenchPausedUntil = Date.now() + TRENCH_PAUSE_MS;
+    throw e;
+  }
+});
 
 export const fearGreed = () => cached('fng', 30 * 60_000, async () => {
   const r = await fetchJSON('https://api.alternative.me/fng/?limit=1', { source: 'alternative.me' });
