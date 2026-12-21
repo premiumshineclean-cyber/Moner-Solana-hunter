@@ -2,15 +2,20 @@
 // named parts, so the screen can say which is best and why, and what the next
 // one lacks. Leverage trades rest on a backtest of their own market and on the
 // server's paper results; a launch or a meme has no such record, so their
-// scores are capped lower. Nothing here is a promise: a score orders what the
-// rules and the data say today.
+// scores are capped lower. Each pick also says plainly whether it suits an entry
+// now, how sure the data behind it is, how explosive it is and what holds it
+// back. Nothing here is a promise: a score orders what the rules and the data
+// say today.
 import { checklist } from './radar.js';
 import { crowdFit } from './context.js';
 import { leverageTable } from './leverage.js';
+import { judgeLaunch, judgePerp, tracePart } from './judge.js';
+import { regimeSpotPts, regimePerpPts } from './regime.js';
+import { ENTER_MIN } from './score.js';
 
 export const PICK_CAP = { perp: 100, launch: 80, meme: 85 };
 // Below this the best pick is only the least weak: shown as such, never as a trade to take.
-export const PICK_STRONG = 55;
+export const PICK_STRONG = ENTER_MIN;
 export const LAUNCH_PICK_MS = 30 * 60_000;
 const EARLY = new Set(['fresh', 'early', 'running']);
 // Where the price sits against the entry zone matters as much as safety: a
@@ -28,7 +33,23 @@ function finish(kind, parts, extra) {
   return { kind, score, parts: parts.filter((p) => p.pts !== 0).map((p) => ({ ...p, pts: r1(p.pts) })), ...extra };
 }
 
-export function perpPick(r, { paperByStrategy = {}, settings = {} } = {}) {
+// A judged trade as a pick: its score after the ceilings, and everything the
+// judgement says about it.
+const judged = (kind, j, extra) => ({
+  kind,
+  score: j.score,
+  parts: j.parts.filter((p) => p.pts !== 0 || p.label),
+  raw: j.raw,
+  verdict: j.verdict,
+  confidence: j.confidence,
+  limits: j.limits,
+  risk: j.risk,
+  explosive: j.explosive,
+  levels: j.levels,
+  ...extra,
+});
+
+export function perpPick(r, { paperByStrategy = {}, settings = {}, now = Date.now(), scanAt = null, regime = null, weights = null } = {}) {
   const sig = r?.signal;
   const plan = r?.plan;
   if (!sig || sig.status !== 'valid' || !plan || (r.quality !== 'strong' && r.quality !== 'medium')) return null;
@@ -54,16 +75,21 @@ export function perpPick(r, { paperByStrategy = {}, settings = {} } = {}) {
   if (paper?.n >= 10 && Number.isFinite(paper.expectancyR)) {
     parts.push({ key: 'paper', label: `نتيجة الصفقات الوهمية على السيرفر: ${fmtR(paper.expectancyR)} على ${paper.n} صفقة`, pts: clamp(paper.expectancyR * 20, -8, 8) });
   }
+  const mk = regimePerpPts(regime, sig.side, r.coin);
+  if (mk) parts.push({ key: 'market', label: mk > 0 ? `${regime.ar} لهالجهة` : `عكس السوق العام: ${regime.parts[0]?.text || ''}`, pts: mk });
   const lev = leverageTable({
     entry: plan.entry,
     stop: plan.stop,
+    target: plan.target,
     side: sig.side,
+    fundingHourly: r.market?.funding,
     maxLeverage: plan.maxLeverage,
     accountUsd: settings.accountUsd ?? 1000,
     riskPct: settings.riskPct ?? 1,
     feePct: settings.feePct ?? 0.095,
   });
-  return finish('perp', parts, {
+  const j = judgePerp(r, parts, { ev, plan, lev, now, scanAt, regime, weights: weights?.perp, max: PICK_CAP.perp });
+  return judged('perp', j, {
     id: `perp:${r.coin}`,
     title: r.coin,
     side: sig.side,
@@ -76,7 +102,7 @@ export function perpPick(r, { paperByStrategy = {}, settings = {} } = {}) {
   });
 }
 
-export function launchPick(l, now) {
+export function launchPick(l, now, { regime = null, weights = null } = {}) {
   if (!l || l.migrated || l.verdict === 'danger' || !EARLY.has(l.stage)) return null;
   if (l.verdict !== 'promising' && l.verdict !== 'watch') return null;
   const age = now - (l.createdAt || now);
@@ -92,7 +118,12 @@ export function launchPick(l, now) {
   else if (age < 15 * 60_000) parts.push({ key: 'fresh', label: 'عمرها أقل من ربع ساعة', pts: 3 });
   const warns = (l.flags || []).filter((x) => x.level === 'warn').length;
   if (warns) parts.push({ key: 'warn', label: `${warns} تحذير من الرادار`, pts: -Math.min(12, warns * 4) });
-  return finish('launch', parts, {
+  const { part, shape } = tracePart(l);
+  if (shape.stage !== 'unknown') parts.push(part);
+  if (regime) parts.push({ key: 'market', label: `${regime.ar}: ${regime.parts[0]?.text || ''}`, pts: regimeSpotPts(regime) });
+  const j = judgeLaunch(l, parts, { now, regime, weights: weights?.launch, max: PICK_CAP.launch, shape });
+  return judged('launch', j, {
+    stage: j.stage,
     id: `launch:${l.mint}`,
     title: l.symbol || l.name || l.mint.slice(0, 6),
     mint: l.mint,
@@ -102,9 +133,23 @@ export function launchPick(l, now) {
   });
 }
 
+// A meme judged from its facts (engines/score.js). A row without facts, from a
+// scan cached by an earlier version, keeps the older sum of parts.
 export function memePick(m) {
   const lvl = m?.screen?.level;
   if (!m || !lvl || lvl === 'avoid' || MEME_SKIP.has(m.plan?.stage)) return null;
+  if (m.judge) {
+    if (m.judge.red.length) return null;
+    return judged('meme', m.judge, {
+      id: `meme:${m.mint}`,
+      title: m.symbol,
+      mint: m.mint,
+      plan: m.plan || null,
+      stage: m.plan?.stage || 'unknown',
+      trend: m.trend || null,
+      href: `#/meme/${encodeURIComponent(m.mint)}`,
+    });
+  }
   const parts = [];
   parts.push({ key: 'safety', label: lvl === 'passed' ? 'اجتازت الفحص الأمني' : lvl === 'caution' ? 'الفحص الأمني نبّه' : 'الفحص الأمني ناقص', pts: lvl === 'passed' ? 25 : lvl === 'caution' ? 12 : 5 });
   if (Number.isFinite(m.score)) parts.push({ key: 'momentum', label: `زخم وجودة التداول ${m.score}/100`, pts: m.score * 0.2 });
@@ -127,10 +172,10 @@ export function memePick(m) {
   });
 }
 
-export function buildPicks({ perps = [], launches = [], memes = [], now = Date.now(), paperByStrategy = {}, settings = {} } = {}) {
+export function buildPicks({ perps = [], launches = [], memes = [], now = Date.now(), paperByStrategy = {}, settings = {}, regime = null, weights = null, perpsAt = null } = {}) {
   const picks = [
-    ...perps.map((r) => perpPick(r, { paperByStrategy, settings })),
-    ...launches.map((l) => launchPick(l, now)),
+    ...perps.map((r) => perpPick(r, { paperByStrategy, settings, now, scanAt: perpsAt, regime, weights })),
+    ...launches.map((l) => launchPick(l, now, { regime, weights })),
     ...memes.map((m) => memePick(m)),
   ].filter(Boolean);
   picks.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));

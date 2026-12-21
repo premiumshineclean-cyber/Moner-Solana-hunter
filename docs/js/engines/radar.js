@@ -387,6 +387,19 @@ export function tokenDeltas(tx, mint) {
   return out;
 }
 
+// The token accounts of `mint` each owner has in one parsed transaction.
+export function tokenAccounts(tx, mint) {
+  const keys = tx?.transaction?.message?.accountKeys || [];
+  const out = new Map();
+  for (const b of tx?.meta?.postTokenBalances || []) {
+    if (b?.mint !== mint || !b.owner || !Number.isInteger(b.accountIndex)) continue;
+    const k = keys[b.accountIndex];
+    const a = typeof k === 'string' ? k : k?.pubkey;
+    if (isAddress(a)) out.set(b.owner, [...(out.get(b.owner) || []), a]);
+  }
+  return out;
+}
+
 // Change of each mint held by `owner` in one parsed transaction.
 export function walletDeltas(tx, owner) {
   const meta = tx?.meta;
@@ -417,10 +430,17 @@ export function forensicsFromChain({ sigs = [], txs = {}, mint, dev = '', curve 
   let devBought = 0;
   let read = 0;
   let missing = 0;
+  let missingBundle = 0;
+  const accounts = new Set();
   for (const s of [...bundle, ...snipe]) {
     const tx = txs[s.signature];
-    if (!tx) { missing += 1; continue; }
+    if (!tx) {
+      missing += 1;
+      if (s.slot === creationSlot) missingBundle += 1;
+      continue;
+    }
     read += 1;
+    const held = s.slot === creationSlot ? tokenAccounts(tx, mint) : null;
     for (const [owner, d] of tokenDeltas(tx, mint)) {
       // The curve receives the minted supply in the creation transaction, and a
       // Mayhem coin's agent receives a second billion: neither is a buyer.
@@ -428,6 +448,7 @@ export function forensicsFromChain({ sigs = [], txs = {}, mint, dev = '', curve 
       if (owner === devAddr) { devBought += d; continue; }
       const map = s.slot === creationSlot ? bundlers : snipers;
       map.set(owner, (map.get(owner) || 0) + d);
+      for (const a of held?.get(owner) || []) accounts.add(a);
     }
   }
   // A pump.fun coin launched in Mayhem Mode starts with 2e9 tokens, half of them
@@ -472,6 +493,11 @@ export function forensicsFromChain({ sigs = [], txs = {}, mint, dev = '', curve 
     read,
     missing,
     partial: missing > 0,
+    // The creation block and the blocks after it are separate questions: one
+    // can be answered in full while the other is not.
+    bundlePartial: missingBundle > 0,
+    sniperPartial: missing > missingBundle,
+    bundleAccounts: [...accounts].slice(0, 100),
   };
   // Buyers can never hold more than the supply. A reading that says otherwise
   // misread the chain, and is not used at all.
@@ -553,7 +579,10 @@ export function scoreLaunch(l, { now, minScore = 70 } = {}) {
     // A partial read only bounds the shares from below, and an unread top 10 is
     // unknown: neither earns the clean-check bonus.
     const clean = !fz.devSold && !(fz.bundlePct >= 5) && !(fz.sniperPct > 15) && !(fz.top10Pct >= 30);
-    if (clean && !fz.partial && Number.isFinite(fz.top10Pct)) { s += 10; add('good', 'فحص السلسلة ما لقى بنادل ولا قنّاصين كتير ولا تركّز'); } else if (clean) {
+    if (clean && !fz.partial && Number.isFinite(fz.top10Pct)) { s += 10; add('good', 'فحص السلسلة ما لقى بنادل ولا قنّاصين كتير ولا تركّز'); } else if (clean && fz.bundlePartial === false && Number.isFinite(fz.top10Pct)) {
+      s += 5;
+      add('good', 'بلوك الإنشاء انقرأ كامل: ما في بنادل ولا تركّز (القنّاصين انقرأ جزء منهم)');
+    } else if (clean) {
       add('info', fz.partial ? `فحص السلسلة ناقص (قرأ ${fz.read} من ${fz.read + fz.missing} عملية): النسب الحقيقية ممكن تكون أعلى` : 'ما قدرنا نقرأ أكبر الحاملين: التركّز مش معروف');
     }
   }
@@ -611,8 +640,8 @@ export function checklist(l) {
     item(sold === true || sold === false ? !sold : null, 'المطوّر ما باع', unknownWhy(l, { dev: true, partial: true })),
     item(l.seen === 'created' ? l.creatorCount < 3 : null, 'ما شفنا من نفس المطوّر 3 إطلاقات اليوم', 'unseen'),
     item(l.seen === 'created' ? !(l.cloneCount >= 1) : null, 'ما شفنا نفس الاسم انطلق اليوم', 'unseen'),
-    item(fz ? (fz.bundlePct >= 10 ? false : fz.partial ? null : true) : null, 'المحافظ المجمّعة أقل من 10%', unknownWhy(l, { partial: true })),
-    item(fz ? (fz.sniperPct > 15 ? false : fz.partial ? null : true) : null, 'القنّاصون 15% أو أقل', unknownWhy(l, { partial: true })),
+    item(fz ? (fz.bundlePct >= 10 ? false : (fz.bundlePartial ?? fz.partial) ? null : true) : null, 'المحافظ المجمّعة أقل من 10%', unknownWhy(l, { partial: true })),
+    item(fz ? (fz.sniperPct > 15 ? false : (fz.sniperPartial ?? fz.partial) ? null : true) : null, 'القنّاصون 15% أو أقل', unknownWhy(l, { partial: true })),
     item(fz && Number.isFinite(fz.top10Pct) ? fz.top10Pct < 30 : null, 'أعلى 10 حاملين أقل من 30%', unknownWhy(l)),
   ];
 }

@@ -1,8 +1,13 @@
-// Meme-coin scanner: discovery feeds → most liquid pair → momentum score →
-// safety screen (RugCheck + DexScreener, the owner's rules) → plan.
-import { discoveryFeeds, pairsFor, rugReport, jupTokens, trench, ohlcv, isMint } from '../data/solana.js';
+// Meme-coin scanner: discovery feeds → most liquid pair → momentum ranking →
+// safety screen (RugCheck + DexScreener, the owner's rules) → facts merged from
+// every source → plan → one judged score with a plain recommendation.
+import { discoveryFeeds, pairsFor, rugReport, jupTokens, trench, ohlcv, poolStats, mintAccounts, isMint } from '../data/solana.js';
+import { health } from '../data/http.js';
 import { screenAr, buildScreenInput } from './memeSafety.js';
 import { memePlan } from './memePlan.js';
+import { buildFacts, memeConfidence, createMemory } from './facts.js';
+import { judgeMeme } from './score.js';
+import { trendOf } from './narratives.js';
 import { count, TRADES, COINS } from '../ui/format.js';
 
 export const MEME_DEFAULTS = {
@@ -87,9 +92,21 @@ export function scoreToken(r, jup) {
   return { score, factors: f };
 }
 
-const SAFETY_WEIGHT = { passed: 1, caution: 0.9, incomplete: 0.8, avoid: 0 };
+// What earlier scans in this session read of each coin, to see its liquidity move.
+const memory = createMemory();
 
-export async function screenToken(row, { manual, useTrench = true } = {}) {
+// Runs `fn` over the list, a few at a time, keeping the order of nothing.
+async function each(list, limit, fn) {
+  const queue = list.slice();
+  await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => {
+    for (let x = queue.shift(); x !== undefined; x = queue.shift()) await fn(x);
+  }));
+}
+
+// The safety screen of one coin. `onchain` holds what the chain itself said
+// about its first blocks; `jup` and `mintAcc` stand in for RugCheck's fields
+// when it does not answer.
+export async function screenToken(row, { manual, useTrench = true, onchain = null, jup = row.jup || null, mintAcc = null } = {}) {
   let rug = null;
   let tr = null;
   const errors = [];
@@ -98,17 +115,44 @@ export async function screenToken(row, { manual, useTrench = true } = {}) {
   if (useTrench && (row.dexId === 'pumpfun' || /pump$/.test(row.mint || ''))) {
     try { tr = await trench(row.mint); } catch { /* optional source */ }
   }
-  const built = buildScreenInput({ rug, pair: row.pair, trench: tr, manual });
-  return { screen: screenAr(built.input), input: built.input, sources: built.sources, details: built.details, errors };
+  const built = buildScreenInput({ rug, pair: row.pair, trench: tr, jup, mintAcc, onchain, manual });
+  return { screen: screenAr(built.input), input: built.input, sources: built.sources, details: built.details, errors, raw: { rug, trench: tr } };
 }
 
-export async function scanMemes({ settings = {}, manual = {}, onProgress = () => {} } = {}) {
+// Facts from everything read about a row. The raw reports stay out of the row:
+// they are large, and the scan result is kept on the phone.
+function factsOf(row, { rug, trench: tr, gecko = null, mintAcc = null, onchain = null, now }) {
+  const past = memory.past(row.mint, now);
+  const F = buildFacts({ pair: row.pair, jup: row.jup, rug, trench: tr, gecko, mintAcc, onchain, past, health, now });
+  memory.note(row.mint, now, { liq: row.liq, holders: F.holders?.v, price: row.priceUsd });
+  return F;
+}
+
+// The judged score of each row, from its facts, its plan, the market around it
+// and any world trend its name rides. Cheap: run again whenever one changes.
+export function judgeRows(rows, { now = Date.now(), regime = null, hot = null, weights = null } = {}) {
+  for (const r of rows || []) {
+    if (!r?.facts) continue;
+    if (hot) r.trend = trendOf(r, hot, now) || null;
+    const confidence = memeConfidence(r.facts, { now, chart: Boolean(r.plan?.impulse), regime });
+    r.judge = judgeMeme(r, { now, regime, weights, confidence });
+    r.rank = r.judge.score;
+  }
+  return rows;
+}
+
+const avoided = (r) => r.screen?.level === 'avoid';
+export const sortRows = (rows) => rows.sort((a, b) => avoided(a) - avoided(b) || (b.rank ?? 0) - (a.rank ?? 0) || (b.score ?? 0) - (a.score ?? 0));
+
+// `enrich(rows)` may resolve to a Map of mint → on-chain facts (bundles read
+// from the chain, or by the server); `ctx` is what judgeRows takes.
+export async function scanMemes({ settings = {}, manual = {}, onProgress = () => {}, enrich = null, ctx = {} } = {}) {
   const s = { ...MEME_DEFAULTS, ...settings };
   onProgress('اكتشاف العملات الجديدة والرائجة…');
   const { tokens: feed, failed } = await discoveryFeeds();
   const mints = feed.map((t) => t.mint).slice(0, 180);
   onProgress(`جلب بيانات ${count(mints.length, COINS)}…`);
-  const pairs = await pairsFor(mints);
+  const pairs = await pairsFor(mints, { keepMs: 10 * 60_000 });
   const feedBy = new Map(feed.map((t) => [t.mint, t]));
   let rows = [...pairs.values()].map((p) => toRow(p, feedBy.get(p.baseToken?.address)));
   const seen = rows.length;
@@ -121,17 +165,52 @@ export async function scanMemes({ settings = {}, manual = {}, onProgress = () =>
   }
   rows.sort((a, b) => b.score - a.score);
   const top = rows.slice(0, s.screenTop);
-  for (let i = 0; i < top.length; i++) {
-    onProgress(`الفحص الأمني ${i + 1}/${top.length}: ${top[i].symbol}`);
-    Object.assign(top[i], await screenToken(top[i], { manual: manual[top[i].mint] }));
-    top[i].rank = Math.round(top[i].score * (SAFETY_WEIGHT[top[i].screen.level] ?? 0.5));
-    top[i].plan = memePlan({ price: top[i].priceUsd, candles: null, pair: top[i].pair, screenLevel: top[i].screen.level, settings });
-  }
-  top.sort((a, b) => b.rank - a.rank);
+  // One call each for all of them: the mint accounts on the chain, the pools'
+  // unique buyers, and what the caller knows of their first blocks.
+  onProgress(`قراءة السلسلة والمشترين الفريدين لـ${count(top.length, COINS)}…`);
+  const [accs, pools, chain] = await Promise.all([
+    mintAccounts(top.map((r) => r.mint), settings.rpcUrl).catch(() => new Map()),
+    poolStats(top.map((r) => r.pairAddress)).catch(() => new Map()),
+    enrich ? Promise.resolve().then(() => enrich(top)).catch(() => new Map()) : new Map(),
+  ]);
+  let done = 0;
+  await each(top, 3, async (r) => {
+    const onchain = chain?.get?.(r.mint) || null;
+    const mintAcc = accs.get(r.mint) || null;
+    const { raw, ...screened } = await screenToken(r, { manual: manual[r.mint], useTrench: s.useTrench !== false, onchain, mintAcc });
+    Object.assign(r, screened);
+    r.plan = memePlan({ price: r.priceUsd, candles: null, pair: r.pair, screenLevel: r.screen.level, settings });
+    r.facts = factsOf(r, { ...raw, gecko: pools.get(r.pairAddress) || null, mintAcc, onchain, now: Date.now() });
+    done += 1;
+    onProgress(`الفحص الأمني ${done}/${top.length}: ${r.symbol}`);
+  });
+  judgeRows(top, { ...ctx, now: Date.now() });
+  sortRows(top);
   return { rows: top, others: rows.slice(s.screenTop), seen, kept: rows.length, failedFeeds: failed, at: Date.now() };
 }
 
-// Full analysis of one token (detail view, or a pasted contract address).
+// The scan plans without candles, so none of its coins has an entry zone. The
+// best ones get their 5-minute chart and a real plan: first those that passed
+// or nearly passed the safety screen, then those it could not finish.
+export async function chartRows(rows, settings = {}, { limit = 8, onChart = () => {} } = {}) {
+  const order = { passed: 0, caution: 0, incomplete: 1 };
+  const pick = (rows || [])
+    .filter((r) => r.pairAddress && r.screen && r.screen.level in order)
+    .sort((a, b) => order[a.screen.level] - order[b.screen.level] || (b.rank ?? 0) - (a.rank ?? 0))
+    .slice(0, limit);
+  let n = 0;
+  for (const r of pick) {
+    try {
+      const candles = await ohlcv(r.pairAddress, { timeframe: 'minute', aggregate: 5, limit: 288 });
+      r.plan = memePlan({ price: r.priceUsd, candles, pair: r.pair, screenLevel: r.screen.level, settings });
+      delete r.candleError;
+      n += 1;
+      onChart(r, n, pick.length);
+    } catch (e) { r.candleError = e.message; }
+  }
+  return n;
+}
+
 // Bundle and sniper shares read from the chain fill fields the other sources
 // left empty and replace an earlier on-chain reading; they never replace another
 // source. The user's own entries are applied after this and still win.
@@ -147,20 +226,29 @@ export function applyOnchain(input, sources, onchain = {}) {
   return { input: inp, sources: src };
 }
 
-export async function analyzeToken(mint, { settings = {}, manual } = {}) {
+// Full analysis of one token (detail view, or a pasted contract address).
+export async function analyzeToken(mint, { settings = {}, manual, onchain = null, ctx = {} } = {}) {
   if (!isMint(mint)) throw new Error('عنوان العقد غير صالح');
   const pairs = await pairsFor([mint.trim()]);
   const pair = pairs.get(mint.trim());
   if (!pair) throw new Error('ما لقيت زوج تداول لهذه العملة على سولانا');
   const row = toRow(pair);
-  let jup = null;
-  try { jup = (await jupTokens([row.mint], settings.jupiterKey)).get(row.mint) || null; } catch { /* optional */ }
+  const [jup, accs, pools] = await Promise.all([
+    jupTokens([row.mint], settings.jupiterKey).then((m) => m.get(row.mint) || null).catch(() => null),
+    mintAccounts([row.mint], settings.rpcUrl).catch(() => new Map()),
+    poolStats([row.pairAddress]).catch(() => new Map()),
+  ]);
   row.jup = jup;
   Object.assign(row, scoreToken(row, jup));
-  Object.assign(row, await screenToken(row, { manual }));
-  let candles = null;
-  try { candles = await ohlcv(row.pairAddress, { timeframe: 'minute', aggregate: 5, limit: 288 }); } catch (e) { row.candleError = e.message; }
+  const mintAcc = accs.get(row.mint) || null;
+  const [{ raw, ...screened }, candles] = await Promise.all([
+    screenToken(row, { manual, useTrench: settings.useTrench !== false, onchain, mintAcc }),
+    ohlcv(row.pairAddress, { timeframe: 'minute', aggregate: 5, limit: 288 }).catch((e) => { row.candleError = e.message; return null; }),
+  ]);
+  Object.assign(row, screened);
   row.candles = candles;
   row.plan = memePlan({ price: row.priceUsd, candles, pair, screenLevel: row.screen.level, settings });
+  row.facts = factsOf(row, { ...raw, gecko: pools.get(row.pairAddress) || null, mintAcc, onchain, now: Date.now() });
+  judgeRows([row], ctx);
   return row;
 }

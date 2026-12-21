@@ -18,9 +18,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanPerps } from '../docs/js/engines/perps.js';
-import { scanMemes } from '../docs/js/engines/memes.js';
-import { memePlan } from '../docs/js/engines/memePlan.js';
-import { ohlcv } from '../docs/js/data/solana.js';
+import { scanMemes, chartRows } from '../docs/js/engines/memes.js';
 import { setFetch, relaxLimits } from '../docs/js/data/http.js';
 import { setCandleBackend } from '../docs/js/data/candleStore.js';
 import { strategyBoard, pausedIds } from '../docs/js/engines/scoreboard.js';
@@ -100,21 +98,8 @@ export function memeMessage(r, url) {
 
 export const perpKey = (r) => `perp|${r.coin}|${r.signal.strategy}|${r.signal.time}`;
 
-// The meme scan plans without candles, so none of its coins has an entry zone.
-// The best ones that passed or nearly passed the safety screen get their
-// 5-minute chart and a real plan: where the zone is, and whether the price is in it.
-export async function chartMemes(memes, settings = {}, limit = 8) {
-  const rows = (memes?.rows || []).filter((r) => r.pairAddress && (r.screen?.level === 'passed' || r.screen?.level === 'caution')).slice(0, limit);
-  let n = 0;
-  for (const r of rows) {
-    try {
-      const candles = await ohlcv(r.pairAddress, { timeframe: 'minute', aggregate: 5, limit: 288 });
-      r.plan = memePlan({ price: r.priceUsd, candles, pair: r.pair, screenLevel: r.screen.level, settings });
-      n += 1;
-    } catch (e) { console.warn(`chart ${r.symbol} failed: ${e.message}`); }
-  }
-  return n;
-}
+// Charts for the scan's best coins (engines/memes.js), so each has an entry zone.
+export const chartMemes = (memes, settings = {}, limit = 10) => chartRows(memes?.rows, settings, { limit });
 
 // New perp signals and meme entries not sent before. Read-only: the caller marks
 // what was actually delivered, so a failed send is retried on the next run.

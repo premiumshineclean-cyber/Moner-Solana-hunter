@@ -68,6 +68,11 @@
     }, extra);
     const pass = base(M.pass, 'GMPASS', { dexId: 'pumpfun', liquidity: undefined });
     delete pass.liquidity;
+    // Half of each pool is SOL, as in a real constant-product pool.
+    const pooled = (p) => {
+      if (p.liquidity) p.liquidity.quote = p.liquidity.usd / 2 / (Number(p.priceUsd) / Number(p.priceNative));
+      return p;
+    };
     return [
       pass,
       base(M.rug, 'RUGME', { liquidity: { usd: 30000 }, marketCap: 300000, fdv: 300000, priceUsd: '0.0003' }),
@@ -76,7 +81,7 @@
       base(M.moon, 'MOON', { liquidity: { usd: 200000 }, marketCap: 2e6, fdv: 2e6, priceChange: { m5: 20, h1: 150, h6: 260, h24: 300 }, priceUsd: '0.002' }),
       base(M.nosoc, 'NOSOC', { liquidity: { usd: 45000 }, marketCap: 150000, fdv: 150000, info: undefined, priceUsd: '0.00015' }),
       Object.assign(base(M.pass, 'GMPASS', { dexId: 'raydium', pairAddress: PAIR('GMSMALL'), liquidity: { usd: 900 }, volume: { h24: 10 } })),
-    ];
+    ].map(pooled);
   }
 
   const SPL = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
@@ -295,8 +300,8 @@
     };
   }
 
-  const tokenBal = (mint, owner, amount) => ({ mint, owner, uiTokenAmount: { amount: String(Math.round(amount * 1e6)), decimals: 6, uiAmount: amount, uiAmountString: String(amount) } });
-  const payerOf = (k) => ({ transaction: { message: { accountKeys: [{ pubkey: k, signer: true, writable: true }] } } });
+  const tokenBal = (mint, owner, amount, accountIndex) => ({ ...(accountIndex === undefined ? {} : { accountIndex }), mint, owner, uiTokenAmount: { amount: String(Math.round(amount * 1e6)), decimals: 6, uiAmount: amount, uiAmountString: String(amount) } });
+  const payerOf = (k, ...more) => ({ transaction: { message: { accountKeys: [k, ...more].map((pubkey, i) => ({ pubkey, signer: i === 0, writable: true })) } } });
   const holderOwner = (x, tag) => (tag === 'Curve' ? x.curve : tag === 'Dev' ? x.dev : tag === 'Snp' ? la(`Snp${x.key}`) : la(`Bnd${tag}${x.key}`));
 
   function launchSigs(x) {
@@ -313,7 +318,9 @@
     const x = LAUNCH_BY_KEY[key];
     if (!x) return null;
     if (sfx === 'create') return { ...payerOf(x.dev), meta: { err: null, preTokenBalances: [], postTokenBalances: [tokenBal(x.mint, x.curve, 1e9 - x.devBuy), tokenBal(x.mint, x.dev, x.devBuy)] } };
-    const buyer = (owner, amount) => ({ ...payerOf(owner), meta: { err: null, preTokenBalances: [tokenBal(x.mint, x.curve, 5e8)], postTokenBalances: [tokenBal(x.mint, x.curve, 5e8 - amount), tokenBal(x.mint, owner, amount)] } });
+    // Base58 has no 0 or l: the account is named by the launch's place in the list and a letter.
+    const ata = la(`Ata${LAUNCHES.indexOf(x) + 1}b${'ABCDEFGH'[Number(sfx.slice(1)) || 0]}`, true);
+    const buyer = (owner, amount) => ({ ...payerOf(owner, ata), meta: { err: null, preTokenBalances: [tokenBal(x.mint, x.curve, 5e8)], postTokenBalances: [tokenBal(x.mint, x.curve, 5e8 - amount), tokenBal(x.mint, owner, amount, 1)] } });
     if (sfx[0] === 'b') return buyer(holderOwner(x, `B${sfx.slice(1)}`), x.bundle[Number(sfx.slice(1))]);
     if (sfx === 's1') return buyer(holderOwner(x, 'Snp'), x.sniper);
     return buyer(la(`Byr${sfx}${key}`), 1e6);
@@ -342,6 +349,15 @@
       case 'getTokenSupply': return ok({ context: { slot: 1 }, value: { amount: '1000000000000000', decimals: 6, uiAmount: 1e9, uiAmountString: '1000000000' } });
       case 'getTokenLargestAccounts': return ok({ value: LAUNCH[a0] ? launchHolders(LAUNCH[a0]) : [] });
       case 'getMultipleAccounts': return ok({ value: (a0 || []).map((addr) => {
+        // A mint account: who may still print or freeze.
+        const mk = Object.keys(M).find((k) => M[k] === addr);
+        if (mk) return { owner: SPL, data: { program: 'spl-token', parsed: { type: 'mint', info: { decimals: 6, isInitialized: true, supply: '1000000000000000', mintAuthority: mk === 'rug' ? 'Auth11111111111111111111111111111111111111' : null, freezeAuthority: null } } } };
+        // A bundle buyer's token account: it still holds half of what it bought.
+        const b = addr.match(/^Ata(\d)b([A-H])/);
+        if (b) {
+          const lx = LAUNCHES[Number(b[1]) - 1];
+          return { data: { parsed: { info: { mint: lx.mint, tokenAmount: tokenBal(lx.mint, '', lx.bundle['ABCDEFGH'.indexOf(b[2])] / 2).uiTokenAmount } } } };
+        }
         const x = LAUNCHES.find((l) => addr.startsWith(l.key));
         return x ? { data: { parsed: { info: { owner: holderOwner(x, addr.slice(x.key.length, -3)) } } } } : null;
       }) });
@@ -433,6 +449,18 @@
       const pool = (mint, sym) => ({ id: `solana_${PAIR(sym)}`, attributes: { address: PAIR(sym), name: `${sym} / SOL` }, relationships: { base_token: { data: { id: `solana_${mint}` } } } });
       if (p.endsWith('/trending_pools')) return { data: [pool(M.pass, 'GMPASS'), pool(M.moon, 'MOON')] };
       if (p.endsWith('/new_pools')) return { data: [pool(M.young, 'YOUNG')] };
+      if (p.includes('/pools/multi/')) {
+        // How many different wallets traded: the washed coin's few buyers trade many times.
+        const want = p.split('/').pop().split(',');
+        return { data: pairs(now).filter((x) => want.includes(x.pairAddress)).map((x) => {
+          const { buys, sells } = x.txns.h1;
+          const wash = x.baseToken.address === M.wash;
+          return { id: `solana_${x.pairAddress}`, type: 'pool', attributes: {
+            address: x.pairAddress, reserve_in_usd: String(x.liquidity?.usd ?? 20000), locked_liquidity_percentage: null, pool_created_at: new Date(x.pairCreatedAt).toISOString(),
+            transactions: { h1: { buys, sells, buyers: Math.round(buys * (wash ? 0.12 : 0.66)), sellers: Math.round(sells * (wash ? 0.14 : 0.6)) } },
+          } };
+        }) };
+      }
       if (p.includes('/ohlcv/')) return { data: { attributes: { ohlcv_list: memeCandles(now) } } };
     }
     if (h === 'api.rugcheck.xyz') {
@@ -441,7 +469,12 @@
     }
     if (h === 'lite-api.jup.ag' || h === 'api.jup.ag') {
       const want = (u.searchParams.get('query') || '').split(',');
-      return want.filter(Boolean).map((id) => ({ id, organicScore: id === M.wash ? 8 : 74, organicScoreLabel: id === M.wash ? 'low' : 'high', holderCount: 640, audit: { mintAuthorityDisabled: true, freezeAuthorityDisabled: true, topHoldersPercentage: 18, isSus: false } }));
+      const wash = (id) => id === M.wash;
+      return want.filter(Boolean).map((id) => ({
+        id, organicScore: wash(id) ? 8 : 74, organicScoreLabel: wash(id) ? 'low' : 'high', holderCount: 640,
+        audit: { mintAuthorityDisabled: id !== M.rug, freezeAuthorityDisabled: true, topHoldersPercentage: 18, devBalancePercentage: 3, isSus: false },
+        stats1h: { buyVolume: 24000, sellVolume: 16000, buyOrganicVolume: wash(id) ? 900 : 9000, sellOrganicVolume: wash(id) ? 600 : 6000, holderChange: wash(id) ? -1 : 3.2, liquidityChange: 2.5, numTraders: 300 },
+      }));
     }
     if (h === 'api.alternative.me') return { data: [{ value: '62', value_classification: 'Greed', timestamp: String(Math.floor(now / 1000)) }] };
     // World trend feeds read by the server: one invented story everywhere.

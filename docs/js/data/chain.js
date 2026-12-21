@@ -2,7 +2,7 @@
 // what its developer and largest holders hold, and what a followed wallet just
 // bought. Read only: nothing here signs or sends a transaction.
 import { fetchJSON } from './http.js';
-import { forensicsFromChain, feePayer, walletDeltas, tokenAmount, isAddress, PUMP, SNIPE_SLOTS } from '../engines/radar.js';
+import { forensicsFromChain, feePayer, walletDeltas, tokenAmount, isAddress, isOnCurve, base58Bytes, PUMP, SNIPE_SLOTS } from '../engines/radar.js';
 
 export const PUBLIC_RPC = 'https://api.mainnet-beta.solana.com';
 // Free public endpoints, tried in order. Solana's own refuses some networks
@@ -31,38 +31,81 @@ export function rpcFailure(e, custom = false) {
   return new Error(`ما قدرنا نوصل لروابط Solana العامة${e?.message ? ` (${e.message})` : ''}. ${RPC_HELP}`);
 }
 
+// Codes that say the request itself is wrong: no other node would take it.
+const BAD_REQUEST = new Set([-32600, -32601, -32602, -32700]);
+
 // One JSON-RPC caller. With the user's own link it uses only that link;
-// otherwise it moves to the next public endpoint when one refuses, is busy or
-// cannot be reached, and keeps using the one that answered.
+// otherwise it moves to the next public endpoint when one refuses, is busy,
+// cannot be reached or answers that it cannot serve this (a node that is behind
+// or keeps no old transactions), and keeps using the one that answered. With
+// `orNull`, a null answer is also asked of the next endpoint.
 export function rpcClient(rpcUrl = '') {
   const custom = typeof rpcUrl === 'string' && /^https:\/\//i.test(rpcUrl.trim()) ? rpcUrl.trim() : '';
   let id = 0;
   const call = async (url, method, params, retries) => {
     id += 1;
     const r = await fetchJSON(url, { source: 'solana-rpc', limiter: custom ? 'solanaCustom' : 'solana', method: 'POST', body: { jsonrpc: '2.0', id, method, params }, timeoutMs: 20000, retries });
-    if (r?.error) throw Object.assign(new Error(`RPC ${method}: ${r.error.message || r.error.code}`), { rpcError: true });
+    if (r?.error) throw Object.assign(new Error(`RPC ${method}: ${r.error.message || r.error.code}`), { rpcError: true, code: Number(r.error.code) });
     return r?.result;
   };
-  return async (method, params) => {
+  return async (method, params, { orNull = false } = {}) => {
     if (custom) {
       try { return await call(custom, method, params, 2); } catch (e) { throw e.rpcError ? e : rpcFailure(e, true); }
     }
     let last = null;
+    let empty = false;
+    const from = preferred;
     for (let k = 0; k < PUBLIC_RPCS.length; k++) {
-      const i = (preferred + k) % PUBLIC_RPCS.length;
+      const i = (from + k) % PUBLIC_RPCS.length;
       try {
         const out = await call(PUBLIC_RPCS[i], method, params, k === PUBLIC_RPCS.length - 1 ? 2 : 0);
+        if (orNull && (out === null || out === undefined)) { empty = true; continue; }
         preferred = i;
         return out;
       } catch (e) {
-        if (e.rpcError) throw e; // the node answered: the request itself failed
+        if (e.rpcError && BAD_REQUEST.has(e.code)) throw e;
         last = e;
       }
     }
-    throw rpcFailure(last, false);
+    if (empty) return null;
+    throw last?.rpcError ? last : rpcFailure(last, false);
   };
 }
 export const resetRpcPreference = () => { preferred = 0; };
+
+// --- the bonding curve's address ----------------------------------------------
+
+const PUMP_PROGRAM = '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P';
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+export function toBase58(bytes) {
+  let n = 0n;
+  for (const b of bytes) n = (n << 8n) | BigInt(b);
+  let out = '';
+  while (n > 0n) { out = B58[Number(n % 58n)] + out; n /= 58n; }
+  for (const b of bytes) { if (b !== 0) break; out = `1${out}`; }
+  return out;
+}
+
+// The address pump.fun derives for a coin's bonding curve. All trading before
+// graduation touches it and nothing after does, so a busy graduated coin's first
+// blocks are a few pages back on this address, however many trades came later.
+const curves = new Map();
+export async function pumpCurve(mint) {
+  if (!/pump$/.test(mint || '') || !isAddress(mint) || !globalThis.crypto?.subtle) return '';
+  if (curves.has(mint)) return curves.get(mint);
+  const text = new TextEncoder();
+  const head = [...text.encode('bonding-curve'), ...base58Bytes(mint)];
+  const tail = [...base58Bytes(PUMP_PROGRAM), ...text.encode('ProgramDerivedAddress')];
+  let out = '';
+  for (let bump = 255; bump >= 0 && !out; bump--) {
+    const h = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', Uint8Array.from([...head, bump, ...tail])));
+    const a = toBase58(h);
+    if (isOnCurve(a) === false) out = a;
+  }
+  if (curves.size > 2000) curves.clear();
+  curves.set(mint, out);
+  return out;
+}
 
 // A token's first blocks, read a few seconds after its creation while it still
 // has few transactions: the signatures of the creation slot and the next
@@ -106,16 +149,21 @@ export async function earlySignatures(mint, { creation = '', rpcUrl = '', pages 
 // works while the token has fewer than about `pages` × 1000 transactions: an
 // older or busier one answers { tooMany }. The supply is read from the chain
 // (a Mayhem coin starts with 2e9); `supply` is used only when it does not answer.
-export async function launchForensics(mint, { dev = '', curve = '', migrated = false, devBuyTokens = NaN, supply = NaN, rpcUrl = '', maxTx = 20, pages = 3, earlySigs = null, now = Date.now } = {}) {
+// `via` pages another address's history instead of the token's (its bonding
+// curve, for a coin that has graduated). A transaction a node could not give is
+// asked for again, `rounds` times in all. The bundle's accounts are then read as
+// they are now: what was bought together matters less once it has been sold.
+export async function launchForensics(mint, { dev = '', curve = '', migrated = false, devBuyTokens = NaN, supply = NaN, rpcUrl = '', maxTx = 20, pages = 3, earlySigs = null, via = '', rounds = 2, retryMs = 1200, now = Date.now } = {}) {
   if (!isAddress(mint)) throw new Error('عنوان العملة غير صالح');
   const rpc = rpcClient(rpcUrl);
+  const address = isAddress(via) ? via : mint;
   const sigs = [];
   if (Array.isArray(earlySigs) && earlySigs.length) {
     sigs.push(...earlySigs);
   } else {
     let before;
     for (let p = 0; p < pages; p++) {
-      const page = await rpc('getSignaturesForAddress', [mint, before ? { limit: 1000, before, commitment: 'confirmed' } : { limit: 1000, commitment: 'confirmed' }]);
+      const page = await rpc('getSignaturesForAddress', [address, before ? { limit: 1000, before, commitment: 'confirmed' } : { limit: 1000, commitment: 'confirmed' }]);
       if (!Array.isArray(page) || !page.length) break;
       sigs.push(...page);
       if (page.length < 1000) break;
@@ -128,8 +176,13 @@ export async function launchForensics(mint, { dev = '', curve = '', migrated = f
   const first = Math.min(...ok.map((s) => s.slot));
   const early = ok.filter((s) => s.slot <= first + 3).reverse().slice(0, maxTx);
   const txs = {};
-  for (const s of early) {
-    try { txs[s.signature] = await rpc('getTransaction', [s.signature, TX_OPTS]); } catch { /* counted as missing */ }
+  for (let round = 0; round < Math.max(1, rounds); round++) {
+    const left = early.filter((s) => !txs[s.signature]);
+    if (!left.length) break;
+    if (round) await new Promise((r) => setTimeout(r, retryMs));
+    for (const s of left) {
+      try { txs[s.signature] = await rpc('getTransaction', [s.signature, TX_OPTS], { orNull: true }); } catch { /* counted as missing */ }
+    }
   }
   const devAddr = dev || feePayer(txs[early[0]?.signature]);
   let devBalance = NaN;
@@ -156,7 +209,34 @@ export async function launchForensics(mint, { dev = '', curve = '', migrated = f
   let total = NaN;
   try { total = tokenAmount((await rpc('getTokenSupply', [mint]))?.value); } catch { /* the fallback below */ }
   if (!(total > 0)) total = supply > 0 ? supply : PUMP.supply;
-  return { ...forensicsFromChain({ sigs: ok, txs, mint, dev: devAddr, curve, largest, owners, devBalance, devBuyTokens, migrated, supply: total }), checkedAt: now() };
+  const out = forensicsFromChain({ sigs: ok, txs, mint, dev: devAddr, curve: curve || (address === mint ? '' : address), largest, owners, devBalance, devBuyTokens, migrated, supply: total });
+  if (!out.error && out.bundleAccounts?.length) {
+    const left = await heldNow(mint, out.bundleAccounts, rpc);
+    if (left !== null) out.bundleNowPct = Math.min(out.bundlePct, (left / (out.mayhem ? PUMP.supply : total)) * 100);
+  } else if (!out.error && out.bundlePct === 0) out.bundleNowPct = 0;
+  return { ...out, checkedAt: now() };
+}
+
+// Tokens of `mint` still in these token accounts. A closed account holds none;
+// null when the node did not answer.
+export async function heldNow(mint, accounts, rpc = rpcClient()) {
+  const want = [...new Set((accounts || []).filter(isAddress))].slice(0, 100);
+  if (!want.length) return null;
+  try {
+    const r = await rpc('getMultipleAccounts', [want, { encoding: 'jsonParsed', commitment: 'confirmed' }]);
+    if (!Array.isArray(r?.value)) return null;
+    return r.value.reduce((s, v) => {
+      const i = v?.data?.parsed?.info;
+      return s + (i && (!i.mint || i.mint === mint) ? tokenAmount(i.tokenAmount) : 0);
+    }, 0);
+  } catch { return null; }
+}
+
+// The first blocks of a coin that has been trading for a while: through its
+// bonding curve when it came from pump.fun, else through the coin itself.
+export async function tokenHistory(mint, { rpcUrl = '', pages = 8, maxTx = 30, now = Date.now } = {}) {
+  const via = await pumpCurve(mint);
+  return launchForensics(mint, { curve: via, via, migrated: true, rpcUrl, pages, maxTx, now });
 }
 
 // Tokens a wallet received since its last seen signature. The first call for a

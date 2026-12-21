@@ -393,6 +393,12 @@ export function matchLaunch(l, hot, recent, now, C = TREND) {
   return best;
 }
 
+// The hot story an existing coin's name rides, if any. The strongest match wins;
+// how many others ride it matters for a new launch, not for a coin already trading.
+export function trendOf(coin, hot, now, C = TREND) {
+  return matchLaunch({ mint: coin?.mint, name: coin?.name, symbol: coin?.symbol }, hot, [], now, C);
+}
+
 // Hot phrases and the coins already riding them, for the "before launch" page.
 export function prelaunch(hot, recent, now, C = TREND) {
   return (hot || []).filter((h) => !h.crypto).map((h) => ({ ...h, launches: countLaunches(h, recent, now, C), whyAr: h.sources.map((s) => SRC_AR[s] || s).join('، ') }));

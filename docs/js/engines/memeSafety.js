@@ -237,9 +237,40 @@ export function fromTrench(tr) {
   return { out, src };
 }
 
-// Merge order: public sources first, the owner's own entries win.
-export function buildScreenInput({ rug, pair, trench, manual } = {}) {
-  const parts = [fromPair(pair), fromRugcheck(rug, pair), fromTrench(trench)];
+// What the chain and Jupiter know of the same fields. They fill what RugCheck
+// left empty (or all of it, when it does not answer) and never replace it, with
+// one exception below. Field meanings match: a revoked authority, the top ten
+// holders' share, the developer's share.
+export function fromBackup({ mintAcc = null, jup = null } = {}) {
+  const out = {};
+  const src = {};
+  const set = (f, v, s) => { if (v !== undefined && !(f in out)) { out[f] = v; src[f] = s; } };
+  if (typeof mintAcc?.mintRevoked === 'boolean') set('mint_revoked', mintAcc.mintRevoked, 'chain');
+  if (typeof mintAcc?.freezeRevoked === 'boolean') set('freeze_revoked', mintAcc.freezeRevoked, 'chain');
+  const a = jup?.audit;
+  if (typeof a?.mintAuthorityDisabled === 'boolean') set('mint_revoked', a.mintAuthorityDisabled, 'jupiter');
+  if (typeof a?.freezeAuthorityDisabled === 'boolean') set('freeze_revoked', a.freezeAuthorityDisabled, 'jupiter');
+  if (finite(a?.topHoldersPercentage)) set('top10_pct', round2(a.topHoldersPercentage), 'jupiter');
+  if (finite(a?.devBalancePercentage)) set('dev_pct', round2(a.devBalancePercentage), 'jupiter');
+  if (finite(jup?.holderCount)) set('holders', jup.holderCount, 'jupiter');
+  return { out, src };
+}
+
+// What was read from the chain about the first blocks.
+export function fromOnchain(oc) {
+  const out = {};
+  const src = {};
+  const set = (f, v) => { if (finite(v)) { out[f] = round2(v); src[f] = 'onchain'; } };
+  set('bundled_pct', oc?.bundled);
+  set('snipers_pct', oc?.snipers);
+  return { out, src };
+}
+
+// Merge order: public sources first, the owner's own entries win. The chain
+// saying an authority is still there beats any scanner that says it is gone.
+export function buildScreenInput({ rug, pair, trench, jup, mintAcc, onchain, manual } = {}) {
+  const backup = fromBackup({ mintAcc, jup });
+  const parts = [fromPair(pair), fromRugcheck(rug, pair), fromTrench(trench), fromOnchain(onchain), backup];
   const input = {};
   const sources = {};
   for (const p of parts) {
@@ -249,6 +280,12 @@ export function buildScreenInput({ rug, pair, trench, manual } = {}) {
       sources[k] = p.src[k];
     }
   }
+  for (const k of ['mint_revoked', 'freeze_revoked']) {
+    if (backup.src[k] === 'chain' && backup.out[k] === false) { input[k] = false; sources[k] = 'chain'; }
+  }
+  // Two readings of the bundle: the larger one is the risk.
+  const chainBundle = parts[3].out.bundled_pct;
+  if (chainBundle > input.bundled_pct) { input.bundled_pct = chainBundle; sources.bundled_pct = 'onchain'; }
   for (const [k, v] of Object.entries(manual || {})) {
     if (v === null || v === undefined || v === '') continue;
     input[k] = v;

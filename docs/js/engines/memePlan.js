@@ -1,7 +1,8 @@
 // Entry and exit plan for a meme coin, following the owner's meme-coin-hunter
 // rules: never buy the green candle; enter on a 0.5-0.618 retracement of the
 // last impulse (≈40-60% off the local high after big moves) with volume coming
-// back; stop -15% to -30%; take the capital out at 2x; ladder the rest.
+// back; stop -15% to -30%, under the level that proves the setup wrong; first
+// target at the last high; take the capital out at 2x; ladder the rest.
 import { atr } from '../ta/indicators.js';
 
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
@@ -73,8 +74,16 @@ export function memePlan({ price, candles, pair = {}, screenLevel, settings = {}
   }
   if (screenLevel === 'avoid') stage = 'avoid';
 
-  const slPct = clamp(atrPct ? (atrPct * 4) / 100 : 0.2, 0.15, 0.3);
   const entry = zone && price > zone.hi ? (zone.lo + zone.hi) / 2 : price;
+  // The stop sits just under the 78.6% retracement, where the pullback has
+  // failed, but never inside the coin's own noise (4 ATR) nor further than 30%.
+  const noise = atrPct ? (atrPct * 4) / 100 : 0.2;
+  const fail = imp && entry > 0 ? (imp.high - 0.786 * (imp.high - imp.low)) * 0.985 : NaN;
+  const structural = fail > 0 && fail < entry ? 1 - fail / entry : 0;
+  const slPct = clamp(Math.max(structural, noise), 0.15, 0.3);
+  const targets = [];
+  if (imp && entry > 0 && imp.high / entry >= 1.15 && imp.high / entry < 1.9) targets.push({ px: imp.high, x: imp.high / entry, text: 'القمة السابقة: أول مقاومة' });
+  if (entry > 0) targets.push({ px: entry * 2, x: 2, text: 'عند 2x اسحب رأس مالك' }, { px: entry * 4, x: 4, text: 'عند 4x بيع ربع كمان' });
   const plan = {
     stage,
     stageText: STAGES[stage],
@@ -84,6 +93,9 @@ export function memePlan({ price, candles, pair = {}, screenLevel, settings = {}
     entry,
     stop: entry * (1 - slPct),
     slPct: slPct * 100,
+    stopWhy: structural >= 0.15 && structural <= 0.3 && structural >= noise ? 'تحت مستوى 78.6% من الموجة: إذا وصله، التصحيح صار انهيار' : 'خارج حركة السعر العادية، وبين 15% و30%',
+    targets,
+    at: win ? win[win.length - 1].t : null,
     ladder: [
       { x: 2, price: entry * 2, sellPct: 50, text: 'عند 2x اسحب رأس مالك (بيع 50%)' },
       { x: 4, price: entry * 4, sellPct: 25, text: 'عند +300% بيع ربع الكمية' },

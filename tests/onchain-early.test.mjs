@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import './mock-api.js';
 import { setFetch, relaxLimits } from '../docs/js/data/http.js';
 import { setSocketFactory } from '../docs/js/data/pumpportal.js';
+import * as C from '../docs/js/data/chain.js';
 import { launchForensics, earlySignatures } from '../docs/js/data/chain.js';
 import { createRadar } from '../docs/js/engines/radarLive.js';
 import { radarSettings } from '../monitor/live.mjs';
@@ -229,7 +230,8 @@ test('a launch whose early read fails twice is counted as failed and not read a 
     await sleep(600);
     const l = radar.get(good.mint);
     assert.equal(l.earlySigs, undefined);
-    assert.equal(reads.length, 2, 'one retry only');
+    // A node that is behind is not the only node: each try asks both public endpoints.
+    assert.equal(reads.length, 2 * C.PUBLIC_RPCS.length, 'one retry only');
     assert.equal(l.early, 'failed');
     assert.ok(radar.status().early.failed >= 1);
   } finally {

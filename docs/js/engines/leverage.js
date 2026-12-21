@@ -23,13 +23,20 @@ export function leverageStatus(liqPct, stopPct, buffer = SAFETY_BUFFER) {
   return 'safe';
 }
 
-export function leverageTable({ entry, stop, side, maxLeverage, accountUsd = 1000, riskPct = 1, feePct = 0.095, steps = LEVERAGE_STEPS } = {}) {
+// `target` adds what each row makes there. The row marked `pick` is the highest
+// leverage whose liquidation sits at least twice as far as the stop: a wick
+// through the stop then still leaves the position alive.
+export const PICK_RATIO = 2;
+export function leverageTable({ entry, stop, side, maxLeverage, target = NaN, accountUsd = 1000, riskPct = 1, feePct = 0.095, fundingHourly = NaN, steps = LEVERAGE_STEPS } = {}) {
   if (!(entry > 0) || !(stop > 0) || !(maxLeverage >= 1) || (side !== 'long' && side !== 'short')) return null;
   const dir = side === 'long' ? 1 : -1;
   if (!((entry - stop) * dir > 0)) return null;
   const mmr = mmrFromMaxLeverage(maxLeverage);
   const stopPct = (Math.abs(entry - stop) / entry) * 100;
   const safeMax = maxSafeLeverage({ entry, stop, side, mmr, maxLeverage });
+  const targetPct = target > 0 && (target - entry) * dir > 0 ? (Math.abs(target - entry) / entry) * 100 : NaN;
+  const feePctRound = feePct * 2;
+  const fundPct8h = Number.isFinite(fundingHourly) ? fundingHourly * 8 * 100 * dir : NaN;
   const rows = steps.map((lev) => {
     if (lev > maxLeverage) return { lev, status: 'unavailable', maxLeverage };
     const liq = liquidationPrice({ entry, leverage: lev, side, mmr });
@@ -45,7 +52,15 @@ export function leverageTable({ entry, stop, side, maxLeverage, accountUsd = 100
       notional: size.notional,
       riskUsd: size.riskUsd,
       cappedByBalance: size.cappedByBalance,
+      // On the margin put up, fees both ways included.
+      stopRoe: -Math.min(100, (stopPct + feePctRound) * lev),
+      targetRoe: Number.isFinite(targetPct) ? (targetPct - feePctRound) * lev : null,
+      feeRoe: feePctRound * lev,
+      fund8hRoe: Number.isFinite(fundPct8h) ? fundPct8h * lev : null,
     };
   });
-  return { entry, stop, side, stopPct, maxLeverage, safeMax, rows };
+  const safe = rows.filter((r) => r.status === 'safe');
+  const pick = safe.filter((r) => r.ratio >= PICK_RATIO).pop() || safe[safe.length - 1] || null;
+  for (const r of rows) r.pick = r === pick;
+  return { entry, stop, side, stopPct, targetPct: Number.isFinite(targetPct) ? targetPct : null, maxLeverage, safeMax, pick: pick ? pick.lev : null, rows };
 }
