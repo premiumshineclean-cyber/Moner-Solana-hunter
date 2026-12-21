@@ -1,9 +1,23 @@
 // The always-on watcher's settings from the environment and its messages.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { radarSettings, radarMessage, sender } from '../monitor/live.mjs';
+import { radarSettings, radarMessage, sender, radarLine } from '../monitor/live.mjs';
 
 const ADDR = 'DevGd111111111111111111111111111111111111111';
+
+test('the radar health line counts launches, early reads and how the on-chain checks went', () => {
+  const now = 1_800_000_000_000;
+  const launches = [
+    { seen: 'created', createdAt: now - 60_000, verdict: 'promising', earlySigs: [{ slot: 1 }], forensics: { bundlePct: 1, partial: false } },
+    { seen: 'created', createdAt: now - 2 * 3_600_000, verdict: 'weak', forensics: { tooMany: true } },
+    { seen: 'migrated', createdAt: now - 60_000, verdict: 'watch', forensics: { partial: true } },
+    { seen: 'created', createdAt: now - 30_000, verdict: 'weak', forensics: { running: true } },
+    { seen: 'created', createdAt: now - 10_000, verdict: 'weak', forensics: { error: 'down' } },
+  ];
+  const line = radarLine({ state: 'open', counts: { create: 41 } }, launches, now);
+  assert.match(line, /^radar: open, 41 created since start, 3 in the last hour, 1 promising, early reads 1;/);
+  assert.match(line, /checks 4 \(complete 1, partial 1, too many 1, failed 1\)$/);
+});
 
 test('radar settings come from the environment, checked', () => {
   const s = radarSettings({ RADAR_KEYWORDS: 'trump, ai agent ,,', RADAR_DEVS: `${ADDR} not-an-address`, RADAR_WALLETS: `${ADDR},${ADDR}`, RADAR_MIN_SCORE: '500', SOLANA_RPC_URL: 'https://rpc.example' }, { memes: { accountUsd: 2000 } });

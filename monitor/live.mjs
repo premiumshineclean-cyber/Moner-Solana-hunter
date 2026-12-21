@@ -29,6 +29,17 @@ import { setFetch, relaxLimits } from '../docs/js/data/http.js';
 
 const SEND_GAP_MS = 1100;
 
+// One line on the radar's health for the server log: launches seen, promising
+// ones, early reads, and how the on-chain checks went.
+export function radarLine(status, launches, now) {
+  const done = launches.filter((l) => l.forensics && !l.forensics.running);
+  const n = (f) => done.filter((l) => f(l.forensics)).length;
+  const hour = launches.filter((l) => l.seen === 'created' && now - l.createdAt < 3_600_000).length;
+  return `radar: ${status.state}, ${status.counts?.create ?? 0} created since start, ${hour} in the last hour, `
+    + `${launches.filter((l) => l.verdict === 'promising').length} promising, early reads ${launches.filter((l) => l.earlySigs?.length).length}; `
+    + `checks ${done.length} (complete ${n((z) => !z.error && !z.tooMany && !z.partial)}, partial ${n((z) => !z.error && !z.tooMany && z.partial)}, too many ${n((z) => z.tooMany)}, failed ${n((z) => z.error)})`;
+}
+
 export function radarSettings(env = process.env, config = {}) {
   const words = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
   const addrs = (v) => String(v || '').split(/[\s,]+/).map((x) => x.trim()).filter(isAddress);
@@ -134,6 +145,7 @@ async function run(argv) {
   }
   for (;;) {
     try { await scanOnce(scanArgs); } catch (e) { console.error('scan failed:', e.message); }
+    if (radar) console.log(radarLine(radar.status(), radar.list('all'), Date.now()));
     await new Promise((r) => setTimeout(r, everyMs));
   }
 }
