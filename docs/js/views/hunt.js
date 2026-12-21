@@ -7,7 +7,7 @@ import * as f from '../ui/format.js';
 import { state, refreshAll } from '../state.js';
 import { db } from '../store.js';
 import { radar } from '../radarRuntime.js';
-import { buildPicks, comparePicks } from '../engines/picks.js';
+import { buildPicks, comparePicks, PICK_STRONG } from '../engines/picks.js';
 import { nextAction } from '../engines/nextAction.js';
 import { strategyById } from '../ta/strategies.js';
 import { server, serverUrl, loadServer, watchServer } from '../data/server.js';
@@ -106,10 +106,12 @@ function bestCard(p, source, at) {
   const good = p.parts.filter((x) => x.pts > 0).sort((a, b) => b.pts - a.pts);
   const weak = p.parts.filter((x) => x.pts < 0).sort((a, b) => a.pts - b.pts);
   const sub = p.kind === 'perp' ? `${KIND_AR.perp} · ${strategyName(p)}` : KIND_AR[p.kind];
-  return html`<article class="hunt-best kind-${p.kind}" aria-labelledby="hb-title">
+  const strong = p.score >= PICK_STRONG;
+  return html`<article class="hunt-best kind-${p.kind}${strong ? '' : ' weak'}" aria-labelledby="hb-title">
+    ${strong ? '' : html`<p class="note hb-weak-note">ولا صفقة قوية هلق. هي الأقل ضعفاً (${p.score}/100)، فالانتظار كمان قرار.</p>`}
     <header class="hb-head">
       <div class="hb-title">
-        <span class="hb-rank">الأفضل هلق <span class="src-chip">${source === 'server' ? 'من السيرفر' : 'من جهازك'} · ${f.ago(at)}</span></span>
+        <span class="hb-rank">${strong ? 'الأفضل هلق' : 'الأعلى تقييماً'} <span class="src-chip">${source === 'server' ? 'من السيرفر' : 'من جهازك'} · ${f.ago(at)}</span></span>
         <h2 id="hb-title"><b>${p.title}</b>${p.side ? sidePill(p.side) : ''}${p.quality ? stamp(p.quality) : ''}</h2>
         <span class="hb-kind">${sub}</span>
       </div>

@@ -207,12 +207,25 @@ test('a trend still learning its baseline tags launches but sends nothing', asyn
   const t = 1_800_000_000_000;
   const it = (src, title) => ({ src, title, url: 'https://e/x', at: t, w: 2 });
   const sent = [];
-  const h = createHunter({ radar: null, dir: null, now: () => t, send: (a) => sent.push(a), feeds: [feed([it('gnews', 'Glorbo stuns'), it('reddit', 'Glorbo again'), it('hn', 'Glorbo')])], log: { warn() {} } });
+  // Google Trends counts from the first tick; the news alone would not.
+  const h = createHunter({ radar: null, dir: null, now: () => t, send: (a) => sent.push(a), feeds: [feed([it('gtrends', 'Glorbo'), it('gnews', 'Glorbo stuns'), it('reddit', 'Glorbo again')])], log: { warn() {} } });
   await h.newsTick();
   const l = cleanLaunch({ name: 'Glorbo', symbol: 'GLORBO', createdAt: t });
   h.onLaunch(l);
   assert.equal(l.trend.term, 'glorbo');
   assert.equal(sent.length, 0);
+  assert.deepEqual(h.snapshot().trends.prelaunch, [], 'no "before launch" list until the usual levels are known');
+});
+
+test('a launch named with one word of a hot phrase still rides it', async () => {
+  const t = 1_800_000_000_000;
+  const h = createHunter({ radar: null, dir: null, now: () => t, feeds: [feed([{ src: 'gtrends', title: 'zork festival', url: 'https://e/x', at: t, w: 3, phrase: true }])], log: { warn() {} } });
+  await h.newsTick();
+  assert.ok(!h.snapshot().trends.hot.some((x) => x.term === 'zork'), 'the page shows the phrase, not its word');
+  const l = cleanLaunch({ name: 'Zork', symbol: 'ZORK', createdAt: t });
+  h.onLaunch(l);
+  assert.equal(l.trend?.term, 'zork');
+  assert.equal(l.trend.boost, 8, 'its ticker is the word: the full boost');
 });
 
 test('a failing feed rests longer each time and the others keep going', async () => {

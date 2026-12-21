@@ -10,7 +10,7 @@ import { fetchJSON, fetchText, health as sourceHealth } from '../docs/js/data/ht
 import { createLearner, launchFeatures, LEARN } from '../docs/js/engines/launchLearn.js';
 import * as N from '../docs/js/engines/narratives.js';
 import { openSpot, stepSpot, spotStats, spotEquity } from '../docs/js/engines/spotPaper.js';
-import { buildPicks, comparePicks, launchPick } from '../docs/js/engines/picks.js';
+import { buildPicks, comparePicks, launchPick, PICK_STRONG } from '../docs/js/engines/picks.js';
 import { strategyBoard } from '../docs/js/engines/scoreboard.js';
 import { statsR } from '../docs/js/ta/backtest.js';
 import { strategyById } from '../docs/js/ta/strategies.js';
@@ -90,6 +90,8 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
   const alertedTerms = new Map();
   const existsCache = new Map();
   let hot = trends.ticks ? N.hotTerms(trends, now(), { limit: 40 }) : [];
+  // Launches are matched against every hot word and phrase, not only the ones shown.
+  let hotAll = trends.ticks ? N.hotTerms(trends, now(), { limit: 200, dedupe: false }) : [];
   let pre = [];
   let lastScan = null;
   let picks = { at: 0, list: [], compare: [], counts: {} };
@@ -121,8 +123,8 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
 
   function onLaunch(l) {
     const t = now();
-    if (hot.length) {
-      const m = N.matchLaunch(l, hot, recent, t);
+    if (hotAll.length) {
+      const m = N.matchLaunch(l, hotAll, recent, t);
       if (m && m.boost > 0) {
         l.trend = { term: m.term, boost: m.boost, sourceAr: m.sourceAr, sample: m.sample, rank: m.rank };
         const n = alertedTerms.get(m.term) || 0;
@@ -278,8 +280,10 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
       if (!items.length) return;
       trends = N.updateTrends(trends, items, t);
       hot = N.hotTerms(trends, t, { limit: 40 });
+      hotAll = N.hotTerms(trends, t, { limit: 200, dedupe: false });
       recent = recent.filter((k) => t - k.at <= HUNT.recentMs);
-      pre = N.prelaunch(hot, recent, t).slice(0, 20);
+      // "No coin yet" means something only once the usual level of each word is known.
+      pre = N.warm(trends) ? N.prelaunch(hot, recent, t).slice(0, 20) : [];
       for (const p of pre.filter((x) => x.launches === 0).slice(0, 6)) p.exists = await existing(p.term, t);
       for (const [term] of alertedTerms) if (!hot.some((h) => h.term === term)) alertedTerms.delete(term);
       save('trends.json', trends);
@@ -394,7 +398,10 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
 
   function topText(n = 3) {
     if (!picks.list.length) return ['ما في صفقة بتستاهل هلق: لا إشارة رافعة مجرّبة ولا إطلاق نظيف ولا ميم بمنطقة الدخول.', 'الانتظار كمان قرار.', DISCLAIMER].join('\n');
-    const out = ['🎯 أقوى الصفقات هلق:'];
+    const best = picks.list[0];
+    const out = best.score >= PICK_STRONG
+      ? ['🎯 أقوى الصفقات هلق:']
+      : [`⚠️ ولا صفقة قوية هلق: أعلى تقييم ${best.score}/100. هدول الأقرب، والانتظار كمان قرار:`];
     for (const [i, p] of picks.list.slice(0, n).entries()) {
       if (p.kind === 'perp') {
         const pl = p.plan;

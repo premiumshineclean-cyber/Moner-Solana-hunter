@@ -55,19 +55,88 @@ export function normPhrase(s) {
     : '';
 }
 
-const isWord = (w) => w.length >= 3 && /\p{L}/u.test(w) && !STOP.has(w);
+// Everyday headline words: in the news every day, never what a coin is named
+// after on their own ("killing", "series", "launch"). A two-word phrase needs
+// at least one word that is not here.
+export const COMMON = new Set(`kill kills killed killing killer dies died death deaths dead dying shooting shootings shooter shot shots attack attacks
+attacked war wars crash crashes crashed fire fires storm storms police court courts judge judges trial trials election elections vote votes voters
+voting president presidents minister ministers prime leader leaders party parties bill bills law laws ban bans banned talks peace protest protests
+protesters strike strikes record records star stars fans fan film films movie movies music song songs album albums tour tours series episode
+episodes trailer release released releases launch launched launches launching version versions app apps phone phones internet online social
+media data security privacy secret secrets source sources future past history story stories life lives love family families kids child children
+school schools student students college university health doctor doctors hospital hospitals cancer study studies research science scientists
+space earth water food money tax taxes bank banks jobs job work workers worker union energy oil gas climate weather heat cold snow rain flood
+floods rare bear bears bull bulls athletic athletics boss bosses chief director ceo founder owner king queen royal army military troops soldiers
+navy force forces plane planes flight flights airport train trains car cars road roads bridge building buildings house houses office case cases
+charges charged arrest arrested arrests prison jail crime crimes murder murders victim victims suspect suspects missing found search rescue
+emergency disaster quake earthquake hurricane tornado wildfire border borders migrants immigration refugee refugees budget economy economic
+inflation rates rate interest debt trade tariffs tariff plan plans planned policy policies reform warns warning warnings calls called tells told
+asks asked claims claim denies denied faces facing hits hit slams blasts reveals revealed announces announced confirms confirmed begins began
+start starts started ended returns return worst least major minor real true false fake paid public private local national international global
+nation nations region area areas north south east west central western eastern northern southern american americans british european russian
+chinese indian african tech technology model models chip chips software hardware computer computers code cloud network networks device devices
+system systems platform platforms service services users user account accounts feature features tool tools site sites page pages email image
+images gaming stream streaming android ios windows iphone ipad browser sport sports football soccer basketball baseball tennis golf cricket rugby
+hockey boxing racing race races club clubs coach coaches manager goal goals points point title titles champion champions championship tournament
+olympics olympic medal medals transfer transfers injury injuries squad stadium premier division united sporting actor actress actors singer
+rapper band concert festival awards award oscar oscars grammy grammys emmy emmys premiere cast drama comedy horror romance anime manga character
+characters amazing incredible huge massive tiny strange weird funny viral trending popular famous iconic legendary historic shocking stunning
+dramatic tragic terrible horrible beautiful exclusive special classic modern ancient older younger little great better worse right wrong left
+hard easy simple common unique different same other each several multiple single double triple tonight morning evening night weekend decade
+century hour hours minute minutes moment moments era hundred thousand dozen thing things stuff person persons guy guys girl girls boy boys lady
+ladies kid mom dad mother father son daughter brother sister wife husband friend friends member members community communities business businesses
+industry brand brands store stores shop shops product products cost costs delay delays delayed speak speaks spoke speech visit visits
+visited meet meets met meeting goes going gone comes coming came give gives gave given find finds keep keeps kept hold holds held leave leaves
+join joins joined sign signs signed move moves moved closes closed pay pays buy buys bought sell sells sold drop drops dropped rise rises rising
+rose fall falls fell jump jumps surge surges soars plunge plunges slides tumbles rally rallies beat beats tops lead leads led try tries tried
+fail fails failed save saves saved send sends sent put puts run runs ran explain explains explained admit admits admitted slammed praise
+praised mocked spark sparks sparked fuel fuels fueled break breaks broke broken hits killed wounded injured rescued expected expects expect
+reportedly allegedly officially finally again ahead`.split(/\s+/));
 
-// Unigrams and two-word phrases of a headline, without stop words.
+// A first name alone is noise ("ben", "pedro"); the full name is the trend.
+export const FIRST_NAMES = new Set(`john robert michael david james william richard joseph thomas charles chris christopher daniel matthew anthony mark
+donald paul steven steve andrew kevin brian george edward ronald timothy tim jason jeffrey ryan jacob gary nicholas nick eric jonathan stephen larry
+justin scott brandon benjamin ben samuel sam frank gregory raymond alexander alex patrick jack dennis jerry tyler aaron jose adam henry nathan
+douglas zachary peter kyle walter ethan jeremy harold keith christian roger noah gerald carl terry sean austin arthur lawrence jesse dylan bryan
+joe jordan billy bruce albert willie gabriel logan alan juan wayne roy ralph randy eugene vincent russell louis bobby philip johnny mary
+patricia jennifer linda elizabeth barbara susan jessica sarah karen nancy lisa betty margaret sandra ashley kimberly emily donna michelle
+dorothy carol amanda melissa deborah stephanie rebecca sharon laura cynthia kathleen amy shirley angela helen anna brenda pamela nicole emma
+samantha katherine christine rachel catherine carolyn janet ruth maria heather diane virginia julie joyce victoria olivia kelly christina lauren
+joan evelyn judith megan andrea hannah martha jacqueline frances gloria ann teresa kathryn sara janice jean alice madison julia judy grace denise
+amber marilyn danielle theresa sophia marie diana natalie isabella charlotte rose alexis kayla pedro carlos luis miguel antonio manuel francisco
+javier diego jorge alejandro fernando ricardo mohamed mohammed muhammad ahmed ali omar hassan hussein ivan sergei vladimir dmitry andrei
+pierre jean luca marco giovanni hans karl lars erik charlie mike dave jim jimmy tom tommy bob rob danny matt tony andy jeff greg joey josh jake
+luke max sophie kate katie liz beth jen jenny meg molly lucy ella mia zoe chloe`.split(/\s+/));
+
+// A match between two sides ("rio ave vs benfica") is a fixture, not a trend.
+const FIXTURE = new Set(['vs', 'v', 'versus']);
+
+const isWord = (w) => w.length >= 3 && /\p{L}/u.test(w) && !STOP.has(w);
+const isTerm = (w) => isWord(w) && !COMMON.has(w) && !FIRST_NAMES.has(w);
+
+// Distinctive words and two-word phrases of a headline: everyday words and
+// first names never stand alone, and a phrase needs one distinctive word.
 export function termsOf(title) {
   const words = normPhrase(title).split(' ').filter(Boolean);
   const out = new Set();
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
-    if (isWord(w)) out.add(w);
+    if (isTerm(w)) out.add(w);
     const nx = words[i + 1];
-    if (nx && isWord(w) && isWord(nx)) out.add(`${w} ${nx}`);
+    if (nx && isWord(w) && isWord(nx) && (isTerm(w) || isTerm(nx))) out.add(`${w} ${nx}`);
   }
   return [...out];
+}
+
+// A whole title as one phrase (a search trend, an article, a coin): one to
+// four words without anything in brackets, never a fixture, and a single word
+// only if it is distinctive.
+export function phraseOf(title) {
+  const p = normPhrase(String(title || '').replace(/\s*\([^)]*\)/g, ''));
+  const words = p.split(' ').filter(Boolean);
+  if (!words.length || words.length > 4 || words.some((w) => FIXTURE.has(w))) return '';
+  if (p.length < 3 || STOP.has(p) || (words.length === 1 && !isTerm(p))) return '';
+  return p;
 }
 
 // --- feeds ---------------------------------------------------------------------
@@ -199,8 +268,8 @@ export function updateTrends(state, items, now, C = TREND) {
     bySrc[it.src] = (bySrc[it.src] || 0) + 1;
     const terms = new Set(termsOf(it.title));
     if (it.phrase) {
-      const p = normPhrase(it.title);
-      if (p.length >= 3 && !STOP.has(p)) terms.add(p);
+      const p = phraseOf(it.title);
+      if (p) terms.add(p);
     }
     for (const t of terms) {
       const h = heat.get(t) || { w: 0, srcs: new Set(), sample: null };
@@ -235,16 +304,20 @@ export function updateTrends(state, items, now, C = TREND) {
 
 const diversity = (rec, now, C) => Object.values(rec.srcs).filter((at) => now - at <= C.srcWindowMs).length;
 
-// The hot phrases now, strongest first.
-export function hotTerms(state, now, { limit = 30, C = TREND } = {}) {
+// The hot phrases now, strongest first. Until two hours of ticks have set
+// each term's usual level, only the trend feeds count: a word merely present
+// in the news cannot be told from one that is rising. `dedupe` hides a word
+// already shown in a phrase; matching launches needs the words too.
+export function hotTerms(state, now, { limit = 30, dedupe = true, C = TREND } = {}) {
   if (!state?.terms) return [];
+  const isWarm = warm(state, C);
   const out = [];
   for (const [term, r] of Object.entries(state.terms)) {
     if (!(r.heat > 0)) continue;
     const div = diversity(r, now, C);
     const srcsNow = Object.keys(r.srcs).filter((s) => r.srcs[s] === r.last && r.last === state.updatedAt);
     const trendFeed = srcsNow.some((s) => s === 'gtrends' || s === 'coingecko' || s === 'dexmetas');
-    const rising = r.heat >= 3 && div >= 2 && r.rise >= 2;
+    const rising = isWarm && r.heat >= 3 && div >= 2 && r.rise >= 2;
     if (!rising && !trendFeed) continue;
     const ageMs = now - r.first;
     const novelty = ageMs <= C.freshMs ? 1 : ageMs <= 4 * C.freshMs ? 0.7 : 0.4;
@@ -266,6 +339,7 @@ export function hotTerms(state, now, { limit = 30, C = TREND } = {}) {
   }
   // A single word inside a two-word phrase about as hot repeats it: keep the phrase.
   out.sort((a, b) => b.rank - a.rank || b.term.length - a.term.length);
+  if (!dedupe) return out.slice(0, limit);
   const phrases = out.filter((h) => h.term.includes(' '));
   return out
     .filter((h) => h.term.includes(' ') || !phrases.some((k) => k.term.split(' ').includes(h.term) && k.rank >= h.rank * 0.8))

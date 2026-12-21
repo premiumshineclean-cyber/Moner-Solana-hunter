@@ -10,7 +10,7 @@ globalThis.document ??= { visibilityState: 'visible', addEventListener() {}, get
 const { setFetch, relaxLimits } = await import('../docs/js/data/http.js');
 const { server, serverUrl, loadServer, forgetServer } = await import('../docs/js/data/server.js');
 const { setSettings, db } = await import('../docs/js/store.js');
-const { serverPicksOf, choosePicks } = await import('../docs/js/views/hunt.js');
+const { serverPicksOf, choosePicks, render } = await import('../docs/js/views/hunt.js');
 
 relaxLimits();
 const SNAP = { v: 1, at: 1, picks: { at: 1, list: [], compare: [] } };
@@ -89,6 +89,19 @@ test('only well-formed picks with in-app links get through from the snapshot', (
   assert.deepEqual(r.list.map((p) => [p.title, p.score, p.href]), [['BTC', 71, '#/perp/BTC'], ['X', 60, '#/']]);
   assert.deepEqual(r.compare, ['ليش الأولى أفضل']);
   assert.equal(serverPicksOf({}), null);
+});
+
+test('a weak best pick is shown as the least weak, never as the trade to take', () => {
+  server.snap = { v: 1, scans: { at: 1 }, picks: { list: [{ kind: 'launch', title: 'RADAR', score: 41, parts: [{ label: 'تقييم الرادار', pts: 25 }], href: '#/launch/abc' }], compare: [] } };
+  const weak = String(render());
+  assert.match(weak, /ولا صفقة قوية هلق/);
+  assert.match(weak, /الأعلى تقييماً/);
+  assert.doesNotMatch(weak, /الأفضل هلق/);
+  server.snap.picks.list[0].score = 70;
+  const strong = String(render());
+  assert.match(strong, /الأفضل هلق/);
+  assert.doesNotMatch(strong, /ولا صفقة قوية/);
+  forgetServer();
 });
 
 test('the newer scan decides whose picks are shown', () => {

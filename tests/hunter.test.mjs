@@ -313,8 +313,44 @@ test('a phrase is hot when several sources carry it and it is above its usual le
   assert.equal(N.warm(g), false, 'one tick is no baseline');
 });
 
-test('a hotter two-word phrase hides its single words', () => {
+// Two hours of quiet ticks set each word's usual level; news can rise after that.
+function warmedUp() {
   let st = N.emptyTrends();
+  for (let k = N.TREND.warmTicks; k > 0; k--) st = N.updateTrends(st, [it('gnews', 'Quiet harbor report')], NOW - k * 10 * MIN);
+  return st;
+}
+
+test('everyday words and first names never stand alone as a trend', () => {
+  assert.deepEqual(N.termsOf('Killing of Ben in Pedro series launch'), []);
+  const t = N.termsOf('SpaceX launch delayed again');
+  assert.ok(t.includes('spacex') && t.includes('spacex launch'), t.join(','));
+  assert.ok(!t.includes('launch'));
+  assert.ok(N.termsOf('Charlie Kirk speaks').includes('charlie kirk'), 'a full name stays');
+  assert.ok(!N.termsOf('Charlie Kirk speaks').includes('charlie'));
+  assert.equal(N.phraseOf('Rio Ave F.C. vs Benfica standings'), '', 'too long');
+  assert.equal(N.phraseOf('Benfica vs Porto'), '', 'a fixture is not a trend');
+  assert.equal(N.phraseOf('Squid Game (season 3)'), 'squid game');
+  assert.equal(N.phraseOf('Killing of Charlie Kirk'), 'killing of charlie kirk');
+  assert.equal(N.phraseOf('weather'), '', 'one everyday word');
+  assert.equal(N.phraseOf('chill guy'), 'chill guy', 'a short search trend stays whole');
+  assert.equal(N.phraseOf('one two three four five'), '');
+});
+
+test('before the usual levels are known only the trend feeds are hot', () => {
+  const items = [it('gnews', 'Glorbo stuns world'), it('reddit', 'Glorbo memes everywhere'), it('gtrends', 'zork festival', 3, { phrase: true })];
+  const cold = N.updateTrends(N.emptyTrends(), items, NOW);
+  const terms = N.hotTerms(cold, NOW).map((h) => h.term);
+  assert.ok(terms.includes('zork festival'), terms.join(','));
+  assert.ok(!terms.includes('glorbo'), 'news alone proves nothing on the first tick');
+  const warm = N.updateTrends(warmedUp(), items, NOW);
+  assert.ok(N.hotTerms(warm, NOW).some((h) => h.term === 'glorbo'));
+  // The full list keeps the words a coin is named with, even inside a hotter phrase.
+  assert.ok(N.hotTerms(cold, NOW, { dedupe: false }).some((h) => h.term === 'zork'));
+  assert.ok(!N.hotTerms(cold, NOW).some((h) => h.term === 'zork'));
+});
+
+test('a hotter two-word phrase hides its single words', () => {
+  let st = warmedUp();
   st = N.updateTrends(st, [it('gnews', 'Pope Leo visits Mars', 3), it('reddit', 'Pope Leo on Mars', 3), it('wiki', 'Pope Leo', 3, { phrase: true })], NOW);
   const terms = N.hotTerms(st, NOW).map((h) => h.term);
   assert.ok(terms.includes('pope leo'));
@@ -322,7 +358,7 @@ test('a hotter two-word phrase hides its single words', () => {
 });
 
 test('a launch named after a hot phrase gets a boost, less once many ride it', () => {
-  let st = N.emptyTrends();
+  let st = warmedUp();
   st = N.updateTrends(st, [it('gnews', 'Glorbo stuns world'), it('reddit', 'Glorbo memes everywhere'), it('coingecko', 'Zapcoin', 2, { phrase: true })], NOW);
   const hot = N.hotTerms(st, NOW);
   assert.equal(hot.find((h) => h.term === 'zapcoin').crypto, true);

@@ -476,3 +476,5 @@ a.next:active { background: var(--slip-hi); }
 .feed-list li { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--rule); font-size: 14px; }
 .feed-list li.bad small { color: var(--short); }
 .feed-list li.ok small { color: var(--muted); }
+.hunt-best.weak { border-inline-start-color: var(--rule); }
+.hb-weak-note { margin: 0 0 12px; }

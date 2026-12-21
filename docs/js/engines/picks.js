@@ -9,6 +9,8 @@ import { crowdFit } from './context.js';
 import { leverageTable } from './leverage.js';
 
 export const PICK_CAP = { perp: 100, launch: 80, meme: 85 };
+// Below this the best pick is only the least weak: shown as such, never as a trade to take.
+export const PICK_STRONG = 55;
 export const LAUNCH_PICK_MS = 30 * 60_000;
 const EARLY = new Set(['fresh', 'early', 'running']);
 // Where the price sits against the entry zone matters as much as safety: a
