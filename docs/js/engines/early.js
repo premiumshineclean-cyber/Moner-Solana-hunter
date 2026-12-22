@@ -27,11 +27,11 @@ const LEX = {
   tragedy: words(`dead died dies death deaths killed kills killing killer shooting shootings gunman massacre murder murdered murders homicide stabbing
     stabbed suicide funeral obituary mourns mourning fatal fatally victims victim bombing bomb airstrike airstrikes genocide hostage hostages
     earthquake quake tsunami landslide rape raped assault assaulted trafficking overdose cancer drowned derailment casualties crash crashed
-    collapse explosion terror terrorist kidnapped abducted`),
+    collapse explosion terror terrorist kidnapped abducted missile missiles warhead warheads shelling artillery battlefield wounded injured`),
   sports: words(`match goal goals striker midfielder goalkeeper quarterback touchdown homer inning knockout boxer boxing fight fighter bout wrestling
     wrestler coach transfer league cup championship tournament olympics olympic racing driver grandprix tennis golf golfer cricket cricketer wicket
     rugby soccer football basketball baseball hockey injury playoff playoffs nfl nba mlb nhl wnba ncaa ufc wwe mma fifa uefa f1 nascar psg ipl
-    batsman bowler halftime overtime scored stadium squad`),
+    batsman bowler halftime overtime scored stadium squad referee referees refs officiating linebacker touchdowns`),
   finance: words(`stock stocks share earnings revenue profit profits ipo bond bonds yields fed inflation jobs unemployment gdp mortgage bank banks
     layoffs recession nasdaq dow dividend merger acquisition lawsuit settlement recall quarterly investors ceo billion trillion tariff tariffs`),
   weather: words(`weather storm storms snow snowstorm blizzard hurricane tornado tornadoes typhoon cyclone flooding floods flood heatwave forecast rain
@@ -78,13 +78,19 @@ export function kindOf(term, titles = []) {
   if (own.some((w) => TEAM_NAMES.has(w))) return 'sports';
   for (const k of ['sports', 'weather', 'finance', 'culture', 'animal', 'character', 'ai', 'politics', 'screen']) if (own.some((w) => LEX[k].has(w))) return k;
   let best = null;
-  for (const k of ['culture', 'animal', 'character', 'sports', 'weather', 'finance', 'ai', 'politics', 'screen']) {
+  // On a tie the kinds never offered win: a mascot behind an angry coach is sport.
+  for (const k of ['sports', 'weather', 'finance', 'culture', 'animal', 'character', 'ai', 'politics', 'screen']) {
     const s = share(LEX[k]);
     if (s >= 0.34 && (!best || s > best.s)) best = { k, s };
   }
   if (best) return best.k;
   return own.length >= 2 && own.length <= 3 && FIRST_NAMES.has(own[0]) ? 'person' : 'other';
 }
+
+// An ordinary word, however hot: "overnight", "export". The words memes are made
+// of are ordinary too ("capybara"), so those stay.
+const MEME_KINDS = new Set(['animal', 'character', 'culture']);
+export const isPlain = (h) => Boolean(h.plain) && !MEME_KINDS.has(kindOf(h.term));
 
 // How likely a story like this is to be made a coin of, 0 to 1.
 export function memeability(t) {
@@ -153,6 +159,8 @@ export function clusterTopics(hot, items = []) {
       if (within(h.term, t.term) || within(t.term, h.term)) return true;
       let both = 0;
       for (const i of mine) if (t.items.has(i)) both += 1;
+      // Two phrases cut from the same one headline are one story.
+      if (both && mine.size <= 2 && t.items.size <= 2) return true;
       return both >= 2 && both / Math.min(mine.size, t.items.size) >= 0.6;
     });
     if (!home) {
@@ -167,6 +175,8 @@ export function clusterTopics(hot, items = []) {
   for (const t of topics) {
     const mine = [...t.items].map((i) => items[i]).sort((a, b) => (b.w || 1) - (a.w || 1));
     t.titles = [...new Set(mine.flatMap((it) => [it.headline, it.title]).filter(Boolean))].slice(0, 8);
+    // The name a trend list gave it, when the story is only a part of that name.
+    t.listed = mine.find((it) => it.phrase && (it.src === 'bsky' || it.src === 'kym') && it.title.length <= 60 && within(t.term, normPhrase(it.title)))?.title || '';
   }
   return topics;
 }
@@ -344,7 +354,6 @@ export function launchesOn(alias, recent, now, C = TREND) {
   return (recent || []).filter((k) => now - k.at <= C.freshMs && namedAfter(k, alias)).sort((a, b) => a.at - b.at);
 }
 export const coinStatus = (n) => (n === 0 ? 'none' : n <= 3 ? 'first' : n <= 10 ? 'some' : 'crowded');
-const LISTS = ['gtrends', 'bsky', 'kym'];
 
 // The early-signal board. `recent` holds the launchKey of every coin launched
 // lately, `older` the coins of a story's name already trading (from a search).
@@ -352,11 +361,15 @@ export function earlySignals({ hot = [], items = [], state, now, forecaster, rec
   const known = warm(state, C);
   const dropped = {};
   const list = [];
-  for (const raw of clusterTopics(hot, items)) {
+  // One word shared by two headlines is not a story: on its own a word needs a
+  // trend list to name it, or three sources, and never an ordinary word. Taken out
+  // before the words are joined, or it would name the story it was found in.
+  const thin = (h) => !h.term.includes(' ') && (isPlain(h) || (h.sources.length < 3 && !h.solo));
+  const fit = hot.filter((h) => h.crypto || !thin(h));
+  const lost = hot.filter((h) => !h.crypto && thin(h) && !fit.some((k) => within(h.term, k.term))).length;
+  if (lost) dropped.thin = lost;
+  for (const raw of clusterTopics(fit, items)) {
     if (raw.crypto) continue;
-    // One everyday word shared by two headlines is not a story: on its own a word
-    // needs a trend list to name it, or three sources.
-    if (!raw.term.includes(' ') && raw.sources.length < 3 && !raw.sources.some((s) => LISTS.includes(s))) { dropped.thin = (dropped.thin || 0) + 1; continue; }
     const kind = kindOf(raw.term, raw.titles);
     if (DROP_KINDS.has(kind)) { dropped[kind] = (dropped[kind] || 0) + 1; continue; }
     const t = { ...raw, kind, known, search: searchOf(raw, state) };
@@ -377,7 +390,7 @@ export function earlySignals({ hot = [], items = [], state, now, forecaster, rec
     const early = coins.status === 'none' || coins.status === 'first';
     list.push({
       term: t.term,
-      name: displayName(t.term, t.titles),
+      name: t.listed || displayName(t.term, t.titles),
       alias: t.alias.slice(0, 6),
       kind,
       kindAr: KIND_AR[kind],

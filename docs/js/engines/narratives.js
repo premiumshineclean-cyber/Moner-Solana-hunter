@@ -26,6 +26,8 @@ export const SRC_AR = {
 const SRC_W = { gtrends: 3, gnews: 1.5, reddit: 1, bsky: 2, masto: 1.2, kym: 2, hn: 1, wiki: 2, coingecko: 2, dexmetas: 2 };
 // Feeds that are themselves a list of what is trending, not a page of posts.
 const TREND_FEEDS = new Set(['gtrends', 'bsky', 'kym', 'coingecko', 'dexmetas']);
+// The ones that name a story: a word one of them lists by itself is a story.
+const NAMING_FEEDS = new Set(['gtrends', 'bsky', 'kym']);
 
 export const TREND = {
   alpha: 1 / 144,        // baseline follows about a day of 10-minute ticks
@@ -100,7 +102,30 @@ rose fall falls fell jump jumps surge surges soars plunge plunges slides tumbles
 fail fails failed save saves saved send sends sent put puts run runs ran explain explains explained admit admits admitted slammed praise
 praised mocked spark sparks sparked fuel fuels fueled break breaks broke broken hits killed wounded injured rescued expected expects expect
 reportedly allegedly officially finally again ahead mission missions hearing hearings outlook legend legends appeal appeals disease
-diseases forecast forecasts review reviews preview previews update`.split(/\s+/));
+diseases forecast forecasts review reviews preview previews update
+overnight midnight afternoon nearly almost already soon later instead rather quite sometimes often always never maybe perhaps together apart
+inside outside above below despite unless whether although however therefore plus minus roughly approximately mostly mainly partly usually
+generally especially particularly certainly recently currently formerly previously potentially suddenly directly exactly entirely completely
+quickly slowly possible impossible likely unlikely certain uncertain clear unclear ready available unavailable current former recent previous
+potential serious severe strong stronger weak weaker heavy light deep wide sudden direct exact entire whole complete various total average
+access export exports import imports replace replaces replaced replacement operation operations operate cyber detect detects detected detector
+detectors block blocks blocked blocking resign resigns resigned resignation donate donates donated donation donations pledge pledges pledged
+propose proposes proposed proposal proposals allow allows allowed approve approves approved approval reject rejects rejected rejection restrict
+restricts restricted restriction restrictions remove removes removed removal add adds added offer offers offered accept accepts accepted agree
+agrees agreed agreement agreements argue argues argued debate debates criticize criticizes criticized criticism respond responds responded
+response responses react reacts reacted reaction reactions consider considers considered decide decides decided decision decisions seek seeks
+sought urge urges urged push pushes pushed pull pulls pulled raise raises raised cut cuts increase increases increased decrease decreases
+decreased grow grows grew growth shrink expand expands expanded expansion build builds built create creates created creation develop develops
+developed development change changes changed turn turns turned opens opened opening restore restores restored fix fixes fixed repair repairs
+test tests tested testing measure measures program programs programme project projects process processes effort efforts issue issues problem
+problems solution solutions result results effect effects impact impacts cause causes caused reason reasons answer answers idea ideas example
+examples number numbers amount amounts level levels rank ranks ranked ranking rankings quarter majority minority option options choice choices
+chance chances risk risks threat threats danger concern concerns fear fears hope hopes outrage backlash controversy dispute disputes feud clash
+clashes tension tensions pressure crisis scandal anger angry sideline headquarters staff employee employees customer customers client clients
+consumer consumers citizen citizens resident residents population audience audiences visitor visitors passenger passengers interview interviews
+statement statements announcement announcements conference event events ceremony anniversary document documents seat seats term terms district
+districts province provinces illegal legal criminal criminals civil federal regional rural urban domestic foreign overseas unauthorised
+unauthorized safety secure secured alignment misalignment refund refunds closure closures`.split(/\s+/));
 
 // A first name alone is noise ("ben", "pedro"); the full name is the trend.
 export const FIRST_NAMES = new Set(`john robert michael david james william richard joseph thomas charles chris christopher daniel matthew anthony mark
@@ -169,6 +194,24 @@ symptoms alert alerts warning advisory recall near`.split(/\s+/));
 const isWord = (w) => w.length >= 3 && /\p{L}/u.test(w) && !STOP.has(w);
 const isTerm = (w) => isWord(w) && !COMMON.has(w) && !FIRST_NAMES.has(w) && !NAMES_ALONE.has(w) && !QUERY.has(w);
 
+// How running text writes a word: 1 as a name ("while Glorbo danced"), -1 as an
+// ordinary word ("struck overnight"), 0 when the text cannot tell: a title that
+// capitalises everything, a search typed in small letters, the first word.
+export function wordCase(text, word) {
+  const raw = String(text || '').split(/\s+/).filter(Boolean);
+  const ws = raw.map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''));
+  const small = (w) => /^\p{Ll}/u.test(w);
+  const capital = ws.some((w) => /^\p{Lu}/u.test(w));
+  const running = ws.some((w) => w.length >= 4 && small(w) && !STOP.has(w) && normPhrase(w) !== word);
+  let sum = 0;
+  ws.forEach((w, i) => {
+    if (normPhrase(w) !== word) return;
+    if (small(w)) sum -= capital ? 1 : 0;
+    else if (running && i > 0 && !/[.!?:]["'\u201d\u2019)]*$/.test(raw[i - 1])) sum += 1;
+  });
+  return Math.sign(sum);
+}
+
 // A search for a fact rather than a story. Used on whole titles of trend feeds.
 export const isQuery = (words) => words.some((w) => QUERY.has(w));
 
@@ -200,12 +243,16 @@ export function phraseOf(title) {
   return p;
 }
 
+const NAMED_ANYHOW = new Set(['kym', 'coingecko', 'dexmetas']);
+
 // Every term an item carries, the way updateTrends counts them.
 export function itemTerms(it) {
   const terms = new Set(it?.phrase && isQuery(normPhrase(it.title).split(' ')) ? [] : termsOf(it?.title));
   if (it?.phrase) {
+    // Everyday words side by side ("export vote") are no story either, unless the
+    // list names memes or coins, which are often called just that.
     const p = phraseOf(it.title);
-    if (p) terms.add(p);
+    if (p && (NAMED_ANYHOW.has(it.src) || p.split(' ').some(isTerm))) terms.add(p);
   }
   return terms;
 }
@@ -412,8 +459,11 @@ export function updateTrends(state, items, now, C = TREND) {
     bySrc[it.src] = (bySrc[it.src] || 0) + 1;
     const terms = itemTerms(it);
     if (it.src === 'gtrends' && it.traffic > 0) noteSearch(st, phraseOf(it.title), it, now);
+    const named = it.phrase && NAMING_FEEDS.has(it.src) ? phraseOf(it.title) : '';
     for (const t of terms) {
-      const h = heat.get(t) || { w: 0, srcs: new Set(), sample: null };
+      const h = heat.get(t) || { w: 0, srcs: new Set(), sample: null, cs: 0, solo: false };
+      if (!t.includes(' ')) h.cs += wordCase(it.title, t) + wordCase(it.headline, t);
+      if (named === t) h.solo = true;
       h.w += it.w || 1;
       h.srcs.add(it.src);
       if (!h.sample || (it.w || 1) > h.sample.w) h.sample = { title: it.headline || it.title, url: it.url, src: it.src, w: it.w || 1 };
@@ -433,6 +483,9 @@ export function updateTrends(state, items, now, C = TREND) {
     const rec = (st.terms[t] ||= { first: now, ema: C.alpha * h.w, heat: h.w, rise: h.w, srcs: {}, sample: null, last: now });
     rec.last = now;
     for (const s of h.srcs) rec.srcs[s] = now;
+    // Written as a name (above 0) or as an ordinary word (below), fading over hours.
+    if (h.cs || rec.cs) rec.cs = Math.round(((rec.cs || 0) * 0.9 + h.cs) * 100) / 100;
+    if (h.solo) rec.solo = now;
     rec.sample = { title: h.sample.title.slice(0, 200), url: h.sample.url, src: h.sample.src };
   }
   remember(st, heat, now, C);
@@ -475,6 +528,9 @@ export function hotTerms(state, now, { limit = 30, dedupe = true, C = TREND } = 
       crypto: sources.every((s) => s === 'coingecko' || s === 'dexmetas'),
       first: r.first,
       fresh: ageMs <= C.freshMs,
+      // Named by itself on a trend list, or only ever written as an ordinary word.
+      solo: now - (r.solo || 0) <= C.srcWindowMs,
+      plain: !term.includes(' ') && r.cs < 0 && !(now - (r.solo || 0) <= C.srcWindowMs),
       sample: r.sample,
       rank: r.heat * Math.min(r.rise, 10) * (1 + 0.5 * (div - 1)) * novelty,
     });

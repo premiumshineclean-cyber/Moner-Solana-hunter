@@ -12,7 +12,7 @@ import { isMint, pairsFor, searchPairs, trendingMetas } from '../docs/js/data/so
 import { fetchJSON, fetchText, health as sourceHealth } from '../docs/js/data/http.js';
 import { createLearner, launchFeatures, LEARN } from '../docs/js/engines/launchLearn.js';
 import * as N from '../docs/js/engines/narratives.js';
-import { earlySignals, createForecaster, launchesOn, coinStatus, kindOf } from '../docs/js/engines/early.js';
+import { earlySignals, createForecaster, launchesOn, coinStatus, kindOf, isPlain } from '../docs/js/engines/early.js';
 import { openSpot, stepSpot, markSpot, needsMark, maxUp, maxDown, spotStats, spotEquity } from '../docs/js/engines/spotPaper.js';
 import { buildPicks, comparePicks, launchPick } from '../docs/js/engines/picks.js';
 import { analyzeToken, judgeRows } from '../docs/js/engines/memes.js';
@@ -144,10 +144,12 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
   const trendAlerts = [];
   const alertedTerms = new Map();
   const existsCache = new Map();
-  let hot = trends.ticks ? N.hotTerms(trends, now(), { limit: 40 }) : [];
+  // Ordinary words are never shown as a trend or matched to a coin's name.
+  const shownHot = (t) => N.hotTerms(trends, t, { limit: 80 }).filter((h) => !isPlain(h)).slice(0, 40);
+  let hot = trends.ticks ? shownHot(now()) : [];
   // Launches are matched against every hot word and phrase, not only the ones shown.
   const everyHot = (t) => {
-    const list = N.hotTerms(trends, t, { limit: 200, dedupe: false });
+    const list = N.hotTerms(trends, t, { limit: 300, dedupe: false }).filter((h) => !isPlain(h)).slice(0, 200);
     for (const h of list) h.grim = kindOf(h.term, [h.sample?.title || '']) === 'tragedy';
     return list;
   };
@@ -451,7 +453,7 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
       for (const fd of feeds) items.push(...await readFeed(fd, t));
       if (!items.length) return;
       trends = N.updateTrends(trends, items, t);
-      hot = N.hotTerms(trends, t, { limit: 40 });
+      hot = shownHot(t);
       hotAll = everyHot(t);
       recent = recent.filter((k) => t - k.at <= HUNT.recentMs);
       // "No coin yet" means something only once the usual level of each word is known.

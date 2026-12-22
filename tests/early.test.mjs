@@ -84,6 +84,69 @@ test('words of one story are joined, two stories stay apart', () => {
   assert.ok(t[0].titles[0].includes('Ferret') || t[0].titles[0].includes('ferret'));
 });
 
+test('running text tells a name from an ordinary word', () => {
+  assert.equal(N.wordCase('Bridge struck overnight by missiles', 'overnight'), -1);
+  assert.equal(N.wordCase('A tiny hippo named Glorbo wins the internet', 'glorbo'), 1);
+  assert.equal(N.wordCase('Stocks Fall Overnight As Traders Panic', 'overnight'), 0, 'every word has a capital: no telling');
+  assert.equal(N.wordCase('overnight oats recipe', 'overnight'), 0, 'a search typed in small letters');
+  assert.equal(N.wordCase('Grommet prices climb', 'grommet'), 0, 'the first word always has a capital');
+  assert.equal(N.wordCase('It is over. Grommet makers celebrate', 'grommet'), 0, 'so has the first of a sentence');
+  assert.equal(N.wordCase('', 'x'), 0);
+});
+
+// What the live server read on 22 December 2026, when it called "overnight" a
+// strong signal and showed one angry coach as four stories.
+const LIVE = [
+  it('bsky', 'Kerch Bridge Overnight Attack', { phrase: true, headline: 'Ukrainian FP-5 Flamingo cruise missiles reportedly struck the bridge, leaving its arch deformed.' }),
+  it('bsky', 'Mike Vrabel\'s Sideline Anger at Refs', { phrase: true, headline: 'Patriots coach Mike Vrabel fumes over officiating calls as a mascot lurks behind him.' }),
+  it('bsky', 'Model Access', { phrase: true, headline: 'OpenAI\'s new Voyager program gives firms like Shopify and Epic Games access to unreleased models.' }),
+  it('bsky', 'Export Vote', { phrase: true, headline: 'House votes on bill to restrict AI semiconductor exports to China, with Nvidia sales in focus' }),
+  it('bsky', 'Pangram AI Writing Detector', { phrase: true, headline: 'Users argue over using Pangram\'s AI text checks in fandom, publishing, and classrooms.' }),
+  it('bsky', 'Tiny Glorbo Hippo Wins Over the Internet', { phrase: true, headline: 'A tiny hippo named Glorbo wins hearts at the zoo.' }),
+  it('gnews', 'Stocks slip overnight as traders weigh export rules'), it('hn', 'Fast access to a grommet database, written overnight'),
+  it('gnews', 'Factory recalls every grommet it sold'), it('masto', 'Why does a grommet squeak'), it('reddit', 'My grommet collection'),
+  it('gnews', 'Regulators now look into Zanthor over fees'), it('hn', 'Running Zanthor on a laptop'), it('reddit', 'I tried Zanthor for a month'),
+  it('gnews', 'Keepers find a capybara asleep in a bakery'), it('hn', 'Counting every capybara with a drone'), it('reddit', 'This capybara loves oranges'),
+];
+const liveBoard = () => {
+  const st = N.updateTrends(quiet(), LIVE, T0);
+  const hot = N.hotTerms(st, T0, { limit: 120 });
+  return { hot, board: E.earlySignals({ hot, items: LIVE, state: st, now: T0, forecaster: E.createForecaster(), listening: true }) };
+};
+
+test('an ordinary word is never a story, nor the name of one', () => {
+  const { hot, board } = liveBoard();
+  const terms = board.list.map((x) => x.term);
+  for (const w of ['overnight', 'access', 'export', 'detector', 'refs', 'grommet', 'model access', 'export vote']) assert.ok(!terms.includes(w), `${w} in ${terms.join(', ')}`);
+  assert.ok(terms.includes('zanthor'), 'a name three places write with a capital stays');
+  assert.ok(terms.includes('capybara'), 'and so does the animal, though it is an ordinary word');
+  assert.ok(terms.includes('pangram ai writing detector'), 'the whole name, not one word of it');
+  assert.ok(board.dropped.thin >= 1);
+  const grommet = hot.find((h) => h.term === 'grommet');
+  assert.equal(grommet.plain && E.isPlain(grommet), true, 'three sources write it small: no list of words was needed');
+  assert.equal(E.isPlain(hot.find((h) => h.term === 'capybara')), false);
+  assert.equal(E.isPlain(hot.find((h) => h.term === 'zanthor')), false);
+  assert.ok(!N.itemTerms(it('bsky', 'Strong Reaction', { phrase: true })).has('strong reaction'), 'two everyday words are no story');
+  assert.ok(N.itemTerms(it('kym', 'Strong Reaction', { phrase: true })).has('strong reaction'), 'unless a list of memes says so');
+  // A word a trend list names by itself is a story, however it is written elsewhere.
+  const st = N.updateTrends(quiet(), [...LIVE, it('bsky', 'Grommet', { phrase: true })], T0);
+  assert.equal(N.hotTerms(st, T0, { limit: 120 }).find((h) => h.term === 'grommet').plain, false);
+});
+
+test('one headline is one story, with the name its list gave it', () => {
+  const { board } = liveBoard();
+  const hippo = board.list.filter((x) => x.alias.some((a) => a.includes('glorbo')));
+  assert.equal(hippo.length, 1, board.list.map((x) => x.term).join(', '));
+  assert.equal(hippo[0].name, 'Tiny Glorbo Hippo Wins Over the Internet');
+  assert.equal(hippo[0].kind, 'animal');
+});
+
+test('missiles are war and an angry coach is sport, whatever stands beside them', () => {
+  const { board } = liveBoard();
+  assert.ok(!board.list.some((x) => /kerch|vrabel|sideline/.test(x.term)), board.list.map((x) => x.term).join(', '));
+  assert.ok(board.dropped.tragedy >= 1 && board.dropped.sports >= 1, JSON.stringify(board.dropped));
+});
+
 test('one word of a longer name counts only as the coin\'s whole name', () => {
   const alias = ['golden ferret', 'golden', 'ferret'];
   assert.equal(E.namedAfter(key('Baby Golden Ferret', 'BGF'), alias), true);
