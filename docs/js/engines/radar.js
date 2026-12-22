@@ -515,7 +515,9 @@ export function forensicsFromChain({ sigs = [], txs = {}, mint, dev = '', curve 
 // the number says.
 export function scoreLaunch(l, { now, minScore = 70 } = {}) {
   const flags = [];
-  const add = (level, text, rule = null) => flags.push({ level, text, rule });
+  // `about` marks a flag another part of the judgement already weighs: 'price'
+  // for what the price is doing now, 'record' for what past launches say.
+  const add = (level, text, rule = null, about = null) => flags.push({ level, text, rule, ...(about ? { about } : {}) });
   let s = 50;
   const stage = stageOf(l, now);
   const progress = bondingProgress(l);
@@ -552,21 +554,21 @@ export function scoreLaunch(l, { now, minScore = 70 } = {}) {
   const tb = Math.max(0, Math.min(8, Math.round(Number(l.trend?.boost) || 0)));
   if (l.trend?.term && tb) { s += tb; add('good', `اسمها على ترند عالمي هلق: «${l.trend.term}» (${l.trend.sourceAr || 'الأخبار'})`); }
   const ld = Math.max(-12, Math.min(12, Math.round(Number(l.learned?.delta) || 0)));
-  if (ld && typeof l.learned?.text === 'string') { s += ld; add(ld > 0 ? 'good' : 'warn', l.learned.text); }
+  if (ld && typeof l.learned?.text === 'string') { s += ld; add(ld > 0 ? 'good' : 'warn', l.learned.text, null, 'record'); }
 
   const m = l.market;
   if (m) {
     const tx = m.buysM5 + m.sellsM5;
-    if (tx >= 30 && m.buysM5 >= 1.5 * m.sellsM5) { s += 10; add('good', `طلب قوي: ${m.buysM5} شراء مقابل ${m.sellsM5} بيع بآخر 5 دقايق`); } else if (tx >= 20 && m.sellsM5 > 1.5 * m.buysM5) { s -= 10; add('warn', `البيع غالب: ${m.sellsM5} بيع مقابل ${m.buysM5} شراء بآخر 5 دقايق`); }
+    if (tx >= 30 && m.buysM5 >= 1.5 * m.sellsM5) { s += 10; add('good', `طلب قوي: ${m.buysM5} شراء مقابل ${m.sellsM5} بيع بآخر 5 دقايق`); } else if (tx >= 20 && m.sellsM5 > 1.5 * m.buysM5) { s -= 10; add('warn', `البيع غالب: ${m.sellsM5} بيع مقابل ${m.buysM5} شراء بآخر 5 دقايق`, null, 'price'); }
     if (m.volM5 >= 5000) s += 5;
-    if (m.chgM5 > 100) add('warn', `طلعت ${Math.round(m.chgM5)}% بخمس دقايق: لا تطارد الشمعة الخضراء`);
+    if (m.chgM5 > 100) add('warn', `طلعت ${Math.round(m.chgM5)}% بخمس دقايق: لا تطارد الشمعة الخضراء`, null, 'price');
   }
   if (progress >= 0.15 && progress < 0.85 && age < 30 * 60_000) { s += 6; add('good', `ماشية على منحنى الإطلاق (${Math.round(progress * 100)}% تقريباً)`); }
   if (stage === 'stalled') { s -= 15; add('warn', 'واقفة: مرّ وقت وما في اهتمام'); }
   if (stage === 'graduating') add('info', 'قرب التخرج كتير قنّاصين بيبيعوا: الأفضل تبيع جزء قبله وترجع تشتري هبوط ما بعده', RULES.beforeMigration);
   if (l.migrated) { s += 5; add('good', 'تخرجت للمنصة الكبيرة (تقريباً 1% بس من الإطلاقات بيوصلوا)', RULES.fewGraduate); }
   const above = gradMultiple(l);
-  if (above >= GRAD_ZONE) add('warn', `فوق مستوى التخرج بـ ${above.toFixed(1)}x: لا تطارد، الدخول عند رجعة للمستوى`, RULES.migrationRetest);
+  if (above >= GRAD_ZONE) add('warn', `فوق مستوى التخرج بـ ${above.toFixed(1)}x: لا تطارد، الدخول عند رجعة للمستوى`, RULES.migrationRetest, 'price');
 
   const fz = l.forensics;
   if (fz && !fz.error && !fz.tooMany && !fz.running) {

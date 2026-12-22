@@ -12,6 +12,7 @@ import { leverageTable } from './leverage.js';
 import { judgeLaunch, judgePerp, tracePart } from './judge.js';
 import { regimeSpotPts, regimePerpPts } from './regime.js';
 import { ENTER_MIN } from './score.js';
+import { count } from '../ui/format.js';
 
 export const PICK_CAP = { perp: 100, launch: 80, meme: 85 };
 // Below this the best pick is only the least weak: shown as such, never as a trade to take.
@@ -118,7 +119,7 @@ export function launchPick(l, now, { regime = null, weights = null } = {}) {
   if (age < 5 * 60_000) parts.push({ key: 'fresh', label: 'عمرها أقل من 5 دقايق', pts: 5 });
   else if (age < 15 * 60_000) parts.push({ key: 'fresh', label: 'عمرها أقل من ربع ساعة', pts: 3 });
   const warns = (l.flags || []).filter((x) => x.level === 'warn').length;
-  if (warns) parts.push({ key: 'warn', label: `${warns} تحذير من الرادار`, pts: -Math.min(12, warns * 4) });
+  if (warns) parts.push({ key: 'warn', label: `${count(warns, ['تحذير واحد', 'تحذيرين', 'تحذيرات', 'تحذير'])} من الرادار`, pts: -Math.min(12, warns * 4) });
   const { part, shape } = tracePart(l);
   if (shape.stage !== 'unknown') parts.push(part);
   if (regime) parts.push({ key: 'market', label: `${regime.ar}: ${regime.parts[0]?.text || ''}`, pts: regimeSpotPts(regime) });

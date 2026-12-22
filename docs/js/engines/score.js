@@ -5,6 +5,7 @@
 // back, the levels to trade it at, and a separate explosive-potential figure.
 // Pure: facts, plan, market and clock come in; nothing here is a promise.
 import { val } from './facts.js';
+import { FAMOUS_TICKERS, normKey } from './radar.js';
 import { confidenceCap, CONFIDENCE_AR, SOURCES } from './quality.js';
 import { regimeSpotPts } from './regime.js';
 import { price as pxText, count, duration, COINS } from '../ui/format.js';
@@ -25,7 +26,13 @@ export const VERDICTS = {
   wait: { ar: 'غير مناسبة حالياً' },
   risky: { ar: 'عالية المخاطر' },
 };
-export const verdictAr = (key) => VERDICTS[key]?.ar || VERDICTS.wait.ar;
+export const verdictAr = (key) => (Object.hasOwn(VERDICTS, key) ? VERDICTS[key].ar : VERDICTS.wait.ar);
+// The recommendation of a pick. One from an older server carries none: its
+// score decides, as it did there.
+export const verdictKey = (p) => {
+  const key = p?.verdict?.key;
+  return typeof key === 'string' && Object.hasOwn(VERDICTS, key) ? key : Number(p?.score) >= ENTER_MIN ? 'enter' : 'wait';
+};
 
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 const r1 = (x) => Math.round(x * 10) / 10;
@@ -291,10 +298,10 @@ export function verdictOf({ score, confidence = null, red = [], caps = [], good 
 }
 
 // The parts that helped and those that hurt, strongest first, in words. `skip`
-// is a part a ceiling already speaks for.
-export const sides = (parts, skip = '') => ({
+// names the parts a ceiling already speaks for.
+export const sides = (parts, ...skip) => ({
   good: parts.filter((p) => p.pts > 0).sort((a, b) => b.pts - a.pts).map((p) => p.label),
-  weak: parts.filter((p) => p.pts < 0 && p.key !== skip).sort((a, b) => a.pts - b.pts).map((p) => p.label),
+  weak: parts.filter((p) => p.pts < 0 && !skip.includes(p.key)).sort((a, b) => a.pts - b.pts).map((p) => p.label),
 });
 
 // The nearer half of the plan: where to enter, where it is wrong, where to
@@ -360,6 +367,17 @@ export function memeExplosive(m, { regime = null } = {}) {
 
 // --- the whole judgement of one meme coin -----------------------------------------------
 
+// Every famous ticker belongs to a coin that is years or many months old. A
+// young coin that carries one is almost always a copy for people who search by
+// ticker, however clean the rest of it looks.
+const COPY_MAX_AGE = 90 * 86_400_000;
+const COPY_MAX_MCAP = 50e6;
+function copycat(m, now) {
+  const born = val(m.facts, 'createdAt');
+  if (!FAMOUS_TICKERS.has(normKey(m.symbol)) || !(now - born < COPY_MAX_AGE) || val(m.facts, 'mcap') >= COPY_MAX_MCAP) return null;
+  return { key: 'copycat', cap: 54, text: `الرمز «${m.symbol}» لعملة معروفة أقدم: غالباً نسخة`, need: 'قارن العنوان بعنوان العملة الأصلية' };
+}
+
 export function judgeMeme(m, { now = Date.now(), regime = null, weights = null, max = 85, confidence }) {
   const F = m.facts;
   const conf = confidence;
@@ -383,6 +401,7 @@ export function judgeMeme(m, { now = Date.now(), regime = null, weights = null, 
     sc ? { key: 'stage', cap: sc[0], text: sc[1], need: back } : null,
     lvl === 'incomplete' ? { key: 'screen', cap: unknown.length > 1 ? 50 : 54, text: `الفحص ناقص: ما عرفنا ${unknown.slice(0, 2).join(' و')}`, need: 'كمّل الفحص من صفحة العملة، أو استنى السيرفر يقرأها من السلسلة' } : null,
     lvl === 'caution' && warns >= 3 ? { key: 'warns', cap: 54, text: `${warns} تحذيرات بالفحص الأمني`, need: 'في تحذيرات كتير لتكون صفقة نظيفة' } : null,
+    copycat(m, now),
     cc < 100 ? { key: 'confidence', cap: cc, text: `الثقة بالبيانات ${conf.pct}% بس${conf.missing.length ? `: ناقص ${conf.missing.slice(0, 2).map((x) => x.ar).join(' و')}` : ''}`, need: 'استنى بيانات أكمل' } : null,
     regime?.level === 'off' && regime.score <= -50 ? { key: 'market', cap: 62, text: 'السوق العام نازل بقوة', need: '' } : null,
     staleCap(F.price?.at, now),

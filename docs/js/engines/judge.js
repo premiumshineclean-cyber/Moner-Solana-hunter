@@ -92,6 +92,10 @@ export function judgeLaunch(l, parts, { now = Date.now(), regime = null, weights
   const red = [];
   if (fz?.devSold === true) red.push({ key: 'devSold', cap: 20, text: 'المطوّر باع حصته' });
   if ((l.flags || []).some((x) => x.level === 'danger')) red.push({ key: 'danger', cap: 20, text: l.flags.find((x) => x.level === 'danger').text });
+  // What the radar warns about this one (a famous coin's ticker, a link to
+  // someone's tweet, a second coin today by the same developer) is not made up
+  // for by other merits. A failed item already says it louder.
+  const warned = failed.length ? null : (l.flags || []).find((x) => x.level === 'warn' && !x.about);
   const cc = confidenceCap(conf.pct);
   const back = shape.stage === 'wait' || shape.stage === 'chasing' ? 'بتصير مناسبة إذا نزلت 40-60% عن قمتها ورجع الشراء'
     : shape.stage === 'zoneQuiet' ? 'بتصير مناسبة لما يرجع الشراء يغلب البيع'
@@ -99,6 +103,7 @@ export function judgeLaunch(l, parts, { now = Date.now(), regime = null, weights
   const caps = [
     ...red.map((x) => ({ key: x.key, cap: x.cap, text: x.text })),
     failed.length ? { key: 'failed', cap: 45, text: `فشلت بالفحص: ${failed.slice(0, 2).map((c) => c.text).join('، ')}`, need: 'في إطلاقات أنظف منها' } : null,
+    warned ? { key: 'warned', cap: 54, text: `تحذير: ${warned.text.split(/[:(]/)[0].trim()}`, need: 'في إطلاقات أنظف منها' } : null,
     unknown.length ? { key: 'unknown', cap: 54, text: `الفحص مش كامل: ${unknown.length} من ${items.length} بنود مش معروفة`, need: 'استنى يكتمل فحص السلسلة' } : null,
     LAUNCH_STAGE_CAP[shape.stage] ? { key: 'stage', cap: LAUNCH_STAGE_CAP[shape.stage], text: shape.text, need: back } : null,
     cc < 100 ? { key: 'confidence', cap: cc, text: `الثقة بالبيانات ${conf.pct}% بس`, need: 'استنى بيانات أكمل' } : null,
@@ -110,7 +115,7 @@ export function judgeLaunch(l, parts, { now = Date.now(), regime = null, weights
     ...t,
     confidence: conf,
     red,
-    verdict: verdictOf({ score: t.score, confidence: conf, red, caps, need: back, ...sides(t.parts, 'trace') }),
+    verdict: verdictOf({ score: t.score, confidence: conf, red, caps, need: back, ...sides(t.parts, 'trace', 'warn') }),
     risk: { level: red.length || failed.length || conf.pct < 55 ? 'extreme' : 'high', ar: RISK_AR[red.length || failed.length || conf.pct < 55 ? 'extreme' : 'high'] },
     explosive: launchExplosive(l, shape, { regime }),
     levels: traceLevels(shape, l.market?.priceUsd),
