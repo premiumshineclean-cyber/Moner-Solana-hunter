@@ -34,8 +34,11 @@ export function createBundleBook({ file = null, rpcUrl = '', now = () => Date.no
   const due = (mint, t, createdAt) => {
     const b = book.get(mint);
     if (!b || b.v !== BUNDLE.reader) return true;
-    // Given up on while its launch time was not known: worth another try once it is.
-    if (b.failAt) return (b.tooMany && !b.timed && createdAt > 0) || t - b.failAt >= (b.tooMany ? BUNDLE.giveUpMs : b.soon ? BUNDLE.soonMs : BUNDLE.retryMs);
+    if (b.failAt) {
+      // Given up on while its launch time was not known: worth another try once it is.
+      if (b.tooMany && !b.timed && createdAt > 0) return true;
+      return t - b.failAt >= (b.tooMany && (b.jumped || !b.timed) ? BUNDLE.giveUpMs : b.soon ? BUNDLE.soonMs : BUNDLE.retryMs);
+    }
     return Boolean(b.accounts?.length) && b.now > 0.5 && t - b.at >= BUNDLE.refreshMs;
   };
 
@@ -53,7 +56,7 @@ export function createBundleBook({ file = null, rpcUrl = '', now = () => Date.no
     if (r.tooMany || r.error || !fin(r.bundlePct) || (r.partial && r.bundlePct < 10)) {
       // A node that was busy or had not caught up may well answer next time.
       const soon = Boolean(r.soon || r.partial || (r.error && !r.why && !r.implausible));
-      book.set(mint, { v: BUNDLE.reader, failAt: t, soon, tooMany: Boolean(r.tooMany), timed: createdAt > 0, why: r.tooMany ? 'too many trades' : r.why || r.error || 'partial' });
+      book.set(mint, { v: BUNDLE.reader, failAt: t, soon, tooMany: Boolean(r.tooMany), jumped: Boolean(r.jumped), timed: createdAt > 0, why: r.why || (r.tooMany ? 'too many trades' : r.error || 'partial') });
       return 'failed';
     }
     book.set(mint, { v: BUNDLE.reader, bought: r2(r.bundlePct), now: fin(r.bundleNowPct) ? r2(r.bundleNowPct) : null, n: r.bundlers, partial: Boolean(r.partial), accounts: r.accounts?.slice(0, 60) || [], supply: r.supply, at: t });

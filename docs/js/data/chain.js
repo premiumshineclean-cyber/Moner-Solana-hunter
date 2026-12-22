@@ -55,7 +55,7 @@ export function rpcClient(rpcUrl = '', { background = false } = {}) {
   };
   return async (method, params, { orNull = false, archive = false, note = null } = {}) => {
     if (custom) {
-      try { return await call(custom, method, params, 2); } catch (e) { throw e.rpcError ? e : rpcFailure(e, true); }
+      try { return await call(custom, method, params, 2); } catch (e) { note?.(e); throw e.rpcError ? e : rpcFailure(e, true); }
     }
     let last = null;
     let empty = false;
@@ -244,14 +244,20 @@ export async function heldNow(mint, accounts, rpc = rpcClient()) {
 const NOT_LAUNCH = { error: 'أول عملية لقيناها مش إطلاق العملة، فما بنعرف مين اشترى معه', why: 'not the launch' };
 const SLOT_MS = 400;
 
-// A signature from a block a few minutes after `atMs`. History can be paged from
-// any signature, so a busy coin's launch is then one page away instead of dozens.
-// Slots have no fixed length: each guess measures the pace for the next one.
-// Null when that time is too recent or the node does not say.
-async function signatureAfter(atMs, rpc, now) {
+// What a failed answer said, short enough for a log line.
+const saidBy = (e, before = 'no answer') => String(e?.status || e?.code || e?.message || before).slice(0, 40);
+
+// A block a few minutes after `atMs`, and signatures from it. History can be
+// paged from any signature, so a busy coin's launch is then one page away
+// instead of dozens. Slots have no fixed length: each guess measures the pace
+// for the next one. { why } when that time is too recent or the node does not say.
+async function blockAfter(atMs, rpc, now) {
+  let said = 'no answer';
+  const opts = { archive: true, note: (e) => { said = saidBy(e, said); } };
   const target = atMs + 3 * 60_000;
-  let from = { slot: await rpc('getSlot', [{ commitment: 'confirmed' }]), at: now() };
-  if (!(from.slot > 0) || !(target < from.at)) return null;
+  let from = { slot: await rpc('getSlot', [{ commitment: 'confirmed' }]).catch(() => 0), at: now() };
+  if (!(from.slot > 0)) return { why: 'no slot' };
+  if (!(target < from.at)) return { why: 'just launched' };
   let pace = SLOT_MS;
   for (let k = 0; k < 6; k++) {
     let slot = Math.max(1, from.slot - Math.round((from.at - target) / pace));
@@ -259,19 +265,21 @@ async function signatureAfter(atMs, rpc, now) {
     // A skipped slot has no time: the next one is asked.
     for (let skip = 0; skip < 4 && !(at > 0); skip++) {
       if (skip) slot += 1;
-      try { at = 1000 * Number(await rpc('getBlockTime', [slot], { archive: true })); } catch { /* skipped */ }
+      try { at = 1000 * Number(await rpc('getBlockTime', [slot], opts)); } catch { /* skipped */ }
     }
-    if (!(at > 0)) return null;
+    if (!(at > 0)) return { why: `no block time: ${said}` };
     if (at >= atMs + 60_000 && at <= atMs + 6 * 60_000) {
-      const block = await rpc('getBlock', [slot, { transactionDetails: 'signatures', rewards: false, maxSupportedTransactionVersion: 0, commitment: 'confirmed' }], { archive: true });
-      const signature = block?.signatures?.[0];
-      return signature ? { signature, slot } : null;
+      const block = await rpc('getBlock', [slot, { transactionDetails: 'signatures', rewards: false, maxSupportedTransactionVersion: 0, commitment: 'confirmed' }], opts).catch(() => null);
+      const all = block?.signatures || [];
+      // Some nodes keep no votes, and any one of these may be a vote.
+      const signatures = [...new Set([all[0], all[all.length >> 1], all[all.length - 1]])].filter(Boolean);
+      return signatures.length ? { signatures, slot } : { why: `no block: ${said}` };
     }
     const moved = from.slot - slot;
     if (Math.abs(moved) > 1000) pace = Math.min(1000, Math.max(100, (from.at - at) / moved));
     from = { slot, at };
   }
-  return null;
+  return { why: 'time not found' };
 }
 
 // The oldest slot of an address's history, paging back from `before`, or from
@@ -306,19 +314,21 @@ export async function firstBlock(mint, { rpcUrl = '', createdAt = NaN, backgroun
   const curve = await pumpCurve(mint);
   const address = curve || mint;
   let h = null;
-  if (createdAt > 0) {
-    const from = await signatureAfter(createdAt, rpc, now).catch(() => null);
-    if (from) h = await oldestSlot(address, rpc, { pages, before: from.signature });
-    // Nothing older than that block: the time was wrong, so read from now.
-    if (h && !(h.first.length && h.first[0].slot < from.slot)) h = null;
+  const from = createdAt > 0 ? await blockAfter(createdAt, rpc, now) : { why: 'launch time unknown' };
+  for (const before of from.signatures || []) {
+    h = await oldestSlot(address, rpc, { pages, before }).catch(() => null);
+    if (h?.first.length && h.first[0].slot < from.slot) break;
+    h = null;
   }
+  const jumped = Boolean(h);
+  // Nothing older than that block: the time was wrong, so read from now.
   if (!h) h = await oldestSlot(address, rpc, { pages });
   const { first, seen, reached } = h;
-  if (seen && !reached) return { tooMany: true, txCount: seen, checkedAt: now() };
+  if (seen && !reached) return { tooMany: true, jumped, txCount: seen, why: `too many trades ${jumped ? 'before its launch time' : `from now, ${from.why || 'nothing before its launch time'}`}`, checkedAt: now() };
   if (!first.length) return { error: 'ما لقينا عمليات لهاي العملة', why: 'nothing on the chain', checkedAt: now() };
   const txs = {};
   let said = 'no answer';
-  const note = (e) => { said = String(e.status || e.code || e.message || said).slice(0, 40); };
+  const note = (e) => { said = saidBy(e, said); };
   const read = async (s) => {
     try { txs[s.signature] = await rpc('getTransaction', [s.signature, TX_OPTS], { orNull: true, archive: true, note }); } catch (e) { note(e); }
     return txs[s.signature];

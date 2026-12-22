@@ -22,7 +22,7 @@ const answer = (b, body) => new Response(JSON.stringify({ jsonrpc: '2.0', id: b.
 
 // A coin launched `launch` ms ago with `trades` trades since, on a chain whose
 // slots do not last the 400 ms the search starts from.
-function chainOf({ launch = 30 * HOUR, trades = 14_000, pace = 368, cut = 0, skipped = () => false, birth = null } = {}) {
+function chainOf({ launch = 30 * HOUR, trades = 14_000, pace = 368, cut = 0, skipped = () => false, birth = null, votes = false } = {}) {
   const now = Date.now();
   const TIP = 400_000_000;
   const born = TIP - Math.round(launch / pace);
@@ -38,9 +38,10 @@ function chainOf({ launch = 30 * HOUR, trades = 14_000, pace = 368, cut = 0, ski
     const [a0, a1] = b.params;
     if (b.method === 'getSlot') return answer(b, { result: TIP });
     if (b.method === 'getBlockTime') return skipped(a0) ? answer(b, { error: { code: -32007, message: 'skipped' } }) : answer(b, { result: Math.floor((now - (TIP - a0) * pace) / 1000) });
-    if (b.method === 'getBlock') return answer(b, { result: { blockTime: 1, signatures: [`v${a0}`, `w${a0}`] } });
+    if (b.method === 'getBlock') return answer(b, { result: { blockTime: 1, signatures: votes ? [`w${a0}`, `v${a0}`, `w${a0}b`] : [`v${a0}`, `w${a0}`] } });
     if (b.method === 'getSignaturesForAddress') {
       const v = /^v(\d+)$/.exec(a1.before || '');
+      if (/^w/.test(a1.before || '')) return answer(b, { result: [] }); // a vote this node does not keep
       const from = v ? list.findIndex((s) => s.slot < Number(v[1])) : a1.before ? list.findIndex((s) => s.signature === a1.before) + 1 : 0;
       return answer(b, { result: from < 0 ? [] : list.slice(from, from + a1.limit) });
     }
@@ -57,7 +58,8 @@ const reading = async (chain, opts) => {
 
 test('a busy coin is read from its launch time, not given up on', async () => {
   const c = chainOf({ skipped: (slot) => slot % 2 === 1 });
-  assert.equal((await reading(c, {})).tooMany, true, 'from now, its launch is more than 12 pages back');
+  const far = await reading(c, {});
+  assert.deepEqual([far.tooMany, far.why], [true, 'too many trades from now, launch time unknown'], 'its launch is more than 12 pages back');
   c.calls.length = 0;
   const r = await reading(c, { createdAt: c.createdAt });
   assert.equal(r.error, undefined);
@@ -65,6 +67,30 @@ test('a busy coin is read from its launch time, not given up on', async () => {
   assert.equal(r.partial, false);
   assert.equal(c.calls.filter((m) => m === 'getSignaturesForAddress').length, 1);
   assert.ok(c.calls.length <= 18, `${c.calls.length} calls`);
+});
+
+test('a block whose first signature the node does not keep still leads to the launch', async () => {
+  const c = chainOf({ votes: true });
+  const r = await reading(c, { createdAt: c.createdAt });
+  assert.ok(Math.abs(r.bundlePct - 2.5) < 1e-9, JSON.stringify(r));
+});
+
+test('when the jump fails, the log says at which step', async () => {
+  const c = chainOf();
+  const without = (method) => ({ ...c, fetch: async (url, init) => (JSON.parse(init.body).method === method ? answer(JSON.parse(init.body), { error: { code: -32004, message: 'no' } }) : c.fetch(url, init)) });
+  assert.equal((await reading(without('getBlock'), { createdAt: c.createdAt })).why, 'too many trades from now, no block: -32004');
+  const r = await reading(without('getBlockTime'), { createdAt: c.createdAt });
+  assert.equal(r.why, 'too many trades from now, no block time: -32004');
+  let t = Date.now();
+  let reads = 0;
+  const book = createBundleBook({ now: () => t, read: async (m) => { reads += 1; return m === 'lost' ? r : { tooMany: true, jumped: true, why: 'too many trades before its launch time' }; }, held: async () => 1, log: { log() {}, warn() {} } });
+  const ask = () => book.fill(['lost', 'old'], { born: () => 1 });
+  await ask();
+  await ask();
+  assert.equal(reads, 2, 'neither at once');
+  t += BUNDLE.retryMs;
+  await ask();
+  assert.equal(reads, 3, 'a failed jump is tried again, a launch really too far back is not');
 });
 
 test('a wrong launch time costs a few reads, never a wrong answer', async () => {
