@@ -92,7 +92,7 @@ def main():
         page.click("text=ابدأ أول فحص")
         page.wait_for_selector(".brief", timeout=60000)
         page.wait_for_function(
-            "() => window.__moner && window.__moner.state.perps && window.__moner.state.memes",
+            "() => window.__moner && window.__moner.state.perps && window.__moner.state.memes && !window.__moner.state.memesBusy",
             timeout=90000,
         )
         page.wait_for_timeout(300)
@@ -100,7 +100,8 @@ def main():
         check("live chip ok", page.get_attribute("#live", "data-state") == "ok")
         check("whole-market line", "ترليون" in page.inner_text(".brief-meta"))
         check("hunt shows one best trade", page.locator(".hunt-best").count() == 1)
-        check("best trade carries its plan", page.locator(".hunt-best .hb-plan, .hunt-best .hb-rules").count() >= 1)
+        check("best trade carries its levels", page.locator(".hunt-best .lvls").count() == 1)
+        check("best trade has its ring and recommendation", page.locator(".hunt-best .ring").count() == 1 and page.locator(".hunt-best .say").count() == 1)
         check("hunt ranks the rest", page.locator(".pick-list .pick-row").count() >= 1)
         check("hunt reads the watcher", "السيرفر شغّال" in page.inner_text("#hunt-status"))
         shot("02-hunt")
@@ -116,12 +117,23 @@ def main():
         check("paper trades that won", page.locator(".row.win").count() >= 1)
         check("paper trades that lost", page.locator(".row.loss").count() >= 1)
         check("equity line drawn", page.locator("svg.spark").count() >= 1)
+        check("bot state shown", "البوت" in page.inner_text(".panel.bot"))
+        check("scores held against what happened", page.locator(".rates li").count() >= 6)
+        check("moved weights drawn", page.locator(".weights li").count() >= 1)
+        line = page.locator(".run-plot").first
+        line.scroll_into_view_if_needed()
+        box = line.bounding_box()
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        check("the line reads out under the finger", page.locator(".run-read").first.inner_text().startswith("الصفقة"))
+        page.mouse.move(5, 5)
         shot("18-live")
 
         page.goto(base + "#/trends")
         page.wait_for_selector("h1:has-text('الترندات العالمية')", timeout=15000)
         page.wait_for_selector(".pre-card", timeout=15000)
         check("trend with no coin yet", page.locator(".pre-card").count() >= 1)
+        check("an early signal answers three questions", page.locator(".pre-card.early").first.locator("dt").count() == 3)
+        check("past forecasts are checked", "هل توقعاتنا بتصيب" in page.inner_text("main"))
         check("hot trends listed", page.locator(".hot-list li").count() >= 1)
         check("trend tab marked", page.get_attribute(".tabbar a[data-tab=trends]", "aria-current") == "page")
         shot("19-trends")
@@ -172,6 +184,7 @@ def main():
         page.wait_for_selector("#meme-chart canvas", timeout=30000)
         check("meme plan stage is zone", "داخل منطقة الدخول" in page.inner_text("main"))
         shot("07-meme-detail")
+        page.click("summary:has-text('أكمل الفحص بنفسك')")
         page.fill("#m-snipers_pct", "20")
         page.click("text=أعد الفحص بهذه القيم")
         page.wait_for_timeout(200)
@@ -181,6 +194,19 @@ def main():
         check("on-chain check answers", "ما لقينا عمليات" in page.inner_text("body"))
         page.click("text=راقب العملة")
 
+        # On the narrowest phones nothing in the plan card may stick out of it.
+        page.set_viewport_size({"width": 320, "height": 844})
+        out = page.evaluate(
+            """() => [...document.querySelectorAll('.ticket')].flatMap((t) => {
+              const box = t.getBoundingClientRect();
+              return [...t.querySelectorAll('.ticket-body *')].filter((e) => {
+                const r = e.getBoundingClientRect();
+                return r.width && (r.left < box.left + 8 || r.right > box.right - 8);
+              }).map((e) => e.className || e.tagName);
+            })"""
+        )
+        check("the plan card holds its content at 320px", page.locator(".ticket-body").count() > 0 and not out)
+        page.set_viewport_size({"width": 390, "height": 844})
         page.goto(base + "#/memes")
         page.fill("#ca", "not a mint")
         page.click("button:has-text('افحص')")
@@ -217,8 +243,15 @@ def main():
 
         page.goto(base + "#/paper")
         page.wait_for_selector("h1:has-text('التداول التجريبي')")
-        paper_n = page.evaluate("() => (JSON.parse(localStorage.getItem('moner:v1')).paper || []).length")
-        check("signals logged as paper trades", paper_n >= 2)
+        # How many signals the stand-in market gives depends on the hour, so count them.
+        logged = page.evaluate(
+            """() => {
+              const paper = JSON.parse(localStorage.getItem('moner:v1')).paper || [];
+              const due = window.__moner.state.perps.results.filter((r) => r.signal && r.signal.status === 'valid' && r.plan && ['medium', 'strong'].includes(r.quality));
+              return [due.length, due.filter((r) => paper.some((x) => x.coin === r.coin && x.strategy === r.signal.strategy)).length];
+            }"""
+        )
+        check("every valid signal logged as a paper trade", logged[0] >= 1 and logged[1] == logged[0])
         page.click("[data-act=paper-advance]")
         page.wait_for_timeout(500)
         check("strategy board with overrides", page.locator("[data-act=strat-ov]").count() >= 3)
@@ -263,11 +296,23 @@ def main():
         ]:
             page.goto(base + route)
             page.wait_for_selector(f"h1:has-text('{title}')")
+            if route == "#/sources":
+                check("every source tells its state", page.locator(".src-list .sl-state").count() >= 6)
         page.goto(base + "#/calc")
         page.fill("#c-stop", "99500")
         page.dispatch_event("#c-stop", "input")
         check("calculator reacts", "0.50%" in page.inner_text("#calc-out"))
         shot("10-calc")
+
+        look = "() => document.documentElement.dataset.theme"
+        first = page.evaluate(look)
+        page.click("#theme-btn")
+        other = page.evaluate(look)
+        check("day and night switch", {first, other} == {"light", "dark"})
+        page.reload()
+        page.wait_for_selector("h1")
+        check("the chosen look survives a reload", page.evaluate(look) == other)
+        shot("20-other-look")
 
         layout = page.evaluate(
             "() => document.documentElement.scrollWidth <= window.innerWidth + 1"

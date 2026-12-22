@@ -15,6 +15,7 @@ import { leverageTable } from '../docs/js/engines/leverage.js';
 import { memePlan } from '../docs/js/engines/memePlan.js';
 import { scanMemes, chartRows, judgeRows, sortRows } from '../docs/js/engines/memes.js';
 import { launchForensics, firstBlock, pumpCurve } from '../docs/js/data/chain.js';
+import { scoreLaunch } from '../docs/js/engines/radar.js';
 
 relaxLimits();
 setFetch(globalThis.createMockFetch());
@@ -271,6 +272,40 @@ test('a launch whose developer sold is high risk', () => {
   assert.ok(j.score <= 20);
 });
 
+test('what the radar warns about is not bought off: the launch waits, and says why', () => {
+  const at = NOW + 3 * MIN;
+  const radar = (over) => { const l = LAUNCH(over); return launchPick({ ...l, ...scoreLaunch(l, { now: at }) }, at, { regime: on }); };
+  assert.equal(radar({}).verdict.key, 'enter');
+  const cases = {
+    'a famous ticker': [{ symbol: 'WIF' }, /رمز عملة معروفة/],
+    'a tweet instead of an account': [{ meta: { twitter: 'https://x.com/a/status/12345', telegram: 'https://t.me/abcd', website: 'https://a.b' } }, /رابط تويتر لتغريدة/],
+    'a second coin today': [{ creatorCount: 2 }, /عملة ثانية اليوم/],
+    'a bundled first block': [{ forensics: { ...LAUNCH().forensics, bundlePct: 6 } }, /شراء مجمّع/],
+  };
+  for (const [name, [over, said]] of Object.entries(cases)) {
+    const p = radar(over);
+    assert.equal(p.verdict.key, 'wait', name);
+    assert.ok(p.score < ENTER_MIN && p.raw >= ENTER_MIN, `${name}: only the ceiling holds it (${p.raw} to ${p.score})`);
+    assert.match(p.verdict.why[0], said, name);
+    assert.ok(!p.verdict.why.slice(1).some((x) => /الرادار/.test(x)), 'and it is not said twice');
+  }
+  const flags = [{ level: 'warn', text: 'طلعت 110% بخمس دقايق: لا تطارد', about: 'price' }, { level: 'warn', text: 'مثلها نادراً ما بيتخرج', about: 'record' }];
+  assert.equal(launchPick(LAUNCH({ flags }), at, { regime: on }).verdict.key, 'enter');
+  const chased = LAUNCH();
+  chased.market.chgM5 = 140;
+  assert.equal(scoreLaunch(chased, { now: at }).flags.find((x) => x.level === 'warn').about, 'price');
+});
+
+test('a young coin with a famous ticker is taken for a copy, the old original is not', () => {
+  const copy = judge(meme({}, { symbol: '$WIF' }));
+  assert.equal(copy.verdict.key, 'wait');
+  assert.ok(copy.score < ENTER_MIN);
+  assert.match(copy.verdict.why[0], /غالباً نسخة/);
+  assert.equal(judge(meme({ createdAt: NOW - 400 * DAY }, { symbol: 'WIF' })).verdict.key, 'enter', 'old enough to be the original');
+  assert.ok(!judge(meme({ mcap: 300e6 }, { symbol: 'WIF' })).limits.some((x) => x.key === 'copycat'), 'too big to be a copy');
+  assert.equal(judge(meme({}, { symbol: 'WIFE' })).verdict.key, 'enter', 'only the exact ticker');
+});
+
 // --- leverage ------------------------------------------------------------------------------------
 
 const perp = (over = {}) => ({
@@ -423,4 +458,11 @@ test('a graduated coin is read through its bonding curve, not its own endless hi
   } finally {
     setFetch(globalThis.createMockFetch());
   }
+});
+
+test('a coin the chain has nothing on is said so, not called too old to read', async () => {
+  clearCache();
+  const r = await firstBlock(globalThis.MOCK_MINTS.pass);
+  assert.equal(r.tooMany, undefined);
+  assert.match(r.error, /ما لقينا عمليات/);
 });

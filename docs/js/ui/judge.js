@@ -57,13 +57,16 @@ export function scorePill(p) {
 
 // --- the recommendation -------------------------------------------------------------------
 
+// Reasons come with or without a full stop of their own; the line gets one each.
+const sentences = (xs) => xs.map((x) => `${x.trim().replace(/\.+$/, '')}.`).join(' ');
+
 export function verdictStrip(p) {
   const key = verdictKey(p);
   const why = (p.verdict?.why || []).filter((x) => typeof x === 'string' && x).slice(0, 2);
   const need = key === 'enter' ? '' : p.verdict?.need;
   return html`<div class="say v-${key}">
     <p class="say-word">${VERDICT_ICON[key]}<b>${verdictAr(key)}</b></p>
-    ${key !== 'enter' && why.length ? html`<p class="say-why">${why.join('. ')}.</p>` : ''}
+    ${key !== 'enter' && why.length ? html`<p class="say-why">${sentences(why)}</p>` : ''}
     ${need ? html`<p class="say-need"><span>شو بيغيّرها:</span> ${need}</p>` : ''}
   </div>`;
 }

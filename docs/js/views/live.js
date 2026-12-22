@@ -113,17 +113,20 @@ function spotRow(t) {
 const SHOW = 5;
 const listing = (rows, key, title) => html`<ul class="rows">${rows.slice(0, SHOW)}</ul>${rows.length > SHOW ? html`<details class="fold more-rows" data-k="${key}"><summary>${title} <small class="muted"><span class="num">${rows.length - SHOW}</span></small></summary><ul class="rows">${rows.slice(SHOW)}</ul></details>` : ''}`;
 
+// Before the first result one line says so; a table of dashes says nothing.
+const noneYet = html`<p class="muted">لسا ما تسكّرت ولا صفقة. أول نتيجة بتطلع هون لحالها.</p>`;
+
 function spotSection(sp) {
   const st = sp.stats;
   const { launch: L, meme: M } = st.byKind;
   const line = (name, x) => html`<tr><th scope="row">${name}</th><td class="num">${x.n}</td><td class="num">${pct(x.winRate, x.n)}</td><td class="num ${x.n ? signCls(x.avgPct) : 'muted'}">${x.n && fin(x.avgPct) ? f.pct(x.avgPct, 0) : '—'}</td><td class="num">${x.n ? x.hit2x : '—'}</td></tr>`;
   return html`<h2>صفقات الميم والإطلاقات الوهمية</h2>
     <p class="fine">بدون مصاري: السيرفر بيشتري وهمياً كل إطلاق نظيف بيختاره وكل ميم بمنطقة الدخول. بيبيع النص عند <span class="num">2x</span> وبيرفع الوقف لسعر الدخول، وبعدها وقف متحرك <span class="num">40%</span> تحت القمة، وبينحسب <span class="num">3%</span> تكاليف.</p>
-    <div class="tbl-wrap"><table class="tbl sum">
+    ${L.n || M.n ? html`<div class="tbl-wrap"><table class="tbl sum">
       <thead><tr><th scope="col">المجموعة</th><th scope="col">مسكّرة</th><th scope="col">ربحت</th><th scope="col">المتوسط</th><th scope="col">وصلت 2x</th></tr></thead>
       <tbody>${st.byTier ? html`${line('مناسبة للدخول', st.byTier.enter)}${line('تجريبية للتعلّم', st.byTier.test)}` : ''}${line('إطلاقات', L)}${line('ميمز', M)}</tbody>
     </table></div>
-    ${st.byTier ? html`<p class="fine">«تجريبية» يعني درجتها تحت حد الدخول: السيرفر بيجرّبها ليتعلّم منها، وما بينصحك فيها.</p>` : ''}
+    ${st.byTier ? html`<p class="fine">«تجريبية» يعني درجتها تحت حد الدخول: السيرفر بيجرّبها ليتعلّم منها، وما بينصحك فيها.</p>` : ''}` : noneYet}
     ${horizons(st.horizons, (v) => html`وسطي <span class="num">${f.pct(v.medianPct, 0)}</span>`)}
     ${fin(st.avgUpPct) && fin(st.avgDownPct) ? html`<p>الصفقة وسطياً وصلت لأعلى <b class="num long-t">${f.pct(st.avgUpPct, 0)}</b> ونزلت لأدنى <b class="num short-t">${f.pct(st.avgDownPct, 0)}</b> من سعر الدخول.</p>` : ''}
     ${runLine(sp.equity, { title: 'مجموع الربح لو كل صفقة بنفس المبلغ', unit: '%' })}
@@ -150,12 +153,12 @@ function perpSection(pp) {
   </li>`);
   return html`<h2>صفقات الرافعة الوهمية</h2>
     <p class="fine">كل إشارة صالحة (متوسطة أو قوية) بتنفتح صفقة وهمية وبتنقاس على شموع 5 دقايق، بالرسوم. <span class="num">R</span> هي قديش خاطرت: <span class="num">+2R</span> يعني ربحت ضعف المخاطرة.</p>
-    <div class="tiles">
+    ${s.n ? html`<div class="tiles">
       ${tile('مسكّرة', s.n)}
       ${tile('ربحت', pct(s.winRate, s.n))}
-      ${tile('المجموع', s.n ? f.r(s.totalR || 0) : '—', !s.n ? '' : (s.totalR || 0) >= 0 ? 'up' : 'down')}
-      ${tile('أسوأ هبوط', s.n ? f.r(-(s.maxDrawdownR || 0)) : '—', s.n && s.maxDrawdownR ? 'down' : '')}
-    </div>
+      ${tile('المجموع', f.r(s.totalR || 0), (s.totalR || 0) >= 0 ? 'up' : 'down')}
+      ${tile('أسوأ هبوط', f.r(-(s.maxDrawdownR || 0)), s.maxDrawdownR ? 'down' : '')}
+    </div>` : noneYet}
     ${horizons(pp.horizons?.marks, (v) => html`وسطي <span class="num">${f.r(v.avgR)}</span>`)}
     ${fin(pp.horizons?.avgMfeR) && fin(pp.horizons?.avgMaeR) ? html`<p>الصفقة وسطياً وصلت لأعلى <b class="num long-t">${f.r(pp.horizons.avgMfeR)}</b> ونزلت لأدنى <b class="num short-t">${f.r(pp.horizons.avgMaeR)}</b>.</p>` : ''}
     ${runLine(pp.equity, { title: 'مجموع الربح صفقة بعد صفقة', unit: 'R' })}

@@ -258,7 +258,7 @@ export async function firstBlock(mint, { rpcUrl = '', pages = 12, maxTx = 24, re
     before = page[page.length - 1].signature;
     reached = page.length < 1000;
   }
-  if (!reached) return { tooMany: true, txCount: seen, checkedAt: now() };
+  if (seen && !reached) return { tooMany: true, txCount: seen, checkedAt: now() };
   if (!first.length) return { error: 'ما لقينا عمليات لهاي العملة', checkedAt: now() };
   const txs = {};
   for (let round = 0; round < 2; round++) {

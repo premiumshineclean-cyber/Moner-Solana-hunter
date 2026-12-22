@@ -139,6 +139,9 @@ function safetySection(d) {
     </details>`;
 }
 
+// How far the price is from the local high: still under it, or already past it.
+export const highGap = (pct) => (pct >= 0 ? `السعر تحتها ${pct.toFixed(0)}%` : `السعر فوقها ${(-pct).toFixed(0)}%`);
+
 function planSection(d) {
   const p = d.plan;
   return html`
@@ -151,7 +154,7 @@ function planSection(d) {
         <dl class="levels">
           ${p.zone ? html`<dt>منطقة الدخول</dt><dd><span class="num">${f.price(p.zone.lo)} – ${f.price(p.zone.hi)}</span></dd><span class="delta">فيبوناتشي 0.5–0.618</span>` : html`<dt>الدخول</dt><dd><span class="num">${f.price(p.entry)}</span></dd><span class="delta">بدون شموع كافية</span>`}
           <dt>الوقف</dt><dd><span class="num short-t">${f.price(p.stop)}</span></dd><span class="delta num">-${p.slPct.toFixed(0)}%</span>
-          ${p.impulse ? html`<dt>القمة المحلية</dt><dd><span class="num">${f.price(p.impulse.high)}</span></dd><span class="delta num">السعر تحتها ${p.offHighPct.toFixed(0)}%</span>` : ''}
+          ${p.impulse ? html`<dt>القمة المحلية</dt><dd><span class="num">${f.price(p.impulse.high)}</span></dd><span class="delta">${highGap(p.offHighPct)}</span>` : ''}
         </dl>
         ${priceLine(d.judge || {})}
         <div class="targets">${p.ladder.map((x) => html`<div><span>${x.x}x — بيع ${x.sellPct}%</span><b class="num">${f.price(x.price)}</b></div>`)}</div>

@@ -94,6 +94,33 @@ Fees used in cost and backtest maths: Hyperliquid taker 0.045% + Phantom builder
   +300% to +500%; exit everything if the dev or tracked big wallets sell; memes capped at
   10–20% of the portfolio, many small positions.
 
+## One judgement
+
+Every trade, on every screen and in the bot, carries the same judgement (`engines/score.js`,
+`engines/judge.js`):
+
+* **Score** 0 to 100 from named factors, scaled by learned weights, then ceilings that no other
+  merit can make up for.
+* **Recommendation**: suitable at 55 or more (`ENTER_MIN`), not suitable now, or high risk, with the
+  reasons and what would change it. When nothing reaches 55 the app says so.
+* **Confidence**: how much of what the decision needs is known, fresh and from a reliable source.
+  Missing is never safe; where two sources disagree the worse reading counts. Under 55% the score is
+  held below the entry line.
+* **Explosive potential**, a separate figure that never raises the score.
+
+## Early signals
+
+Stories the world starts talking about, before a coin is named after them: hot or not, the chance of
+a launch within 1, 6 and 24 hours, and how sure that is. Every forecast is checked a day later against
+the launch stream and the shown rates follow the results. Only public feeds that allow it are read;
+X is not scraped. Tragedies are never offered.
+
+## Learning
+
+The server watches every coin it judged for 24 hours (1 h, 4 h, 24 h, highest, lowest) and moves the
+factor weights slowly: at least 60 results, steps of 0.05 at most twice a day, limits 0.5 to 1.5, a
+test on results the fit never saw, and a way back.
+
 ## Monitoring
 
 * In-app: watchlist rules (price above/below, % move, signal change, liquidity drop ≥ 20%,

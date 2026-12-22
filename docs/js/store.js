@@ -52,6 +52,7 @@ export const DEFAULT_SETTINGS = {
 
 export const SETTINGS_VERSION = 2;
 const LIST_SETTINGS = ['radarKeywords', 'trackedDevs', 'trackedWallets'];
+const THEMES = ['auto', 'light', 'dark'];
 
 // Saved settings on top of the defaults, with the shapes checked. Objects and
 // lists are copied so a change never writes into DEFAULT_SETTINGS.
@@ -66,6 +67,7 @@ export function migrateSettings(saved, fromVersion = saved?.settingsVersion) {
     ? Object.fromEntries(Object.entries(ov).filter(([, x]) => x === 'on' || x === 'off'))
     : {};
   for (const k of LIST_SETTINGS) s[k] = Array.isArray(s[k]) ? s[k].filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()).slice(0, 50) : [];
+  if (!THEMES.includes(s.theme)) s.theme = 'auto';
   s.settingsVersion = SETTINGS_VERSION;
   return s;
 }

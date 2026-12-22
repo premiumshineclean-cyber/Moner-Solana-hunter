@@ -170,14 +170,18 @@ a.ticket:active { background: var(--slip-hi); }
 .perf::before, .perf::after { content: ''; position: absolute; top: -9px; width: 16px; height: 16px; border-radius: 50%; background: var(--ink); }
 .perf::before { right: -22px; }
 .perf::after { left: -22px; }
-.ticket-body { display: grid; gap: 10px; padding: 12px 16px 16px; }
+.ticket-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px 16px 16px; }
 .levels { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 12px; align-items: baseline; margin: 0; }
 .levels dt { color: var(--muted); font-size: 14px; }
 .levels dd { margin: 0; font-size: 17px; font-weight: 500; }
 .levels dd .num { white-space: nowrap; }
 .levels .delta { font-size: 13px; color: var(--muted); }
-.targets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.targets div { background: var(--long-bg); border-radius: 8px; padding: 6px 8px; text-align: center; }
+@media (max-width: 350px) {
+  .levels { grid-template-columns: auto minmax(0, 1fr); }
+  .levels .delta { grid-column: 2; justify-self: start; margin-top: -6px; }
+}
+.targets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.targets div { background: var(--long-bg); border-radius: 8px; padding: 6px 4px; text-align: center; overflow-wrap: anywhere; }
 .targets span { display: block; font-size: 12px; color: var(--muted); }
 .targets .num { font-weight: 500; }
 .lev-line { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 14px; }

@@ -204,6 +204,25 @@ test('the board offers the loud story and counts what it left out', () => {
   assert.ok(crowd.score < first.score);
 });
 
+test('the reasons read like Arabic: one, two, a few, many', () => {
+  const why = (search, sources) => {
+    const st = { ...quiet(), updatedAt: T0, search: search ? { 'golden ferret': { t0: 1000, at: T0, geo: ['US'], ...search } } : {} };
+    const hot = [{ term: 'golden ferret', rise: 8, heat: 12, sources, first: T0 - HOUR, crypto: false }];
+    return E.earlySignals({ hot, items: [], state: st, now: T0, forecaster: E.createForecaster(), listening: true }).list[0].why.join(' | ');
+  };
+  const grew = (t, ms) => why({ t, at0: T0 - ms }, ['gtrends', 'bsky']);
+  assert.match(grew(2000, HOUR), /زاد مرتين خلال ساعة( \||$)/);
+  assert.match(grew(8000, 2 * HOUR), /زاد 8 مرات خلال ساعتين/);
+  assert.match(grew(2500, 5 * HOUR), /زاد 2\.5 مرة خلال 5 ساعات/);
+  assert.match(grew(14_000, 11 * HOUR), /زاد 14 مرة خلال 11 ساعة/);
+  assert.match(grew(3000, 40 * MIN), /زاد 3 مرات خلال 40 دقيقة/);
+  assert.match(grew(3000, 59.8 * MIN), /خلال ساعة/, 'an hour, not 60 minutes');
+  assert.match(why(null, ['gtrends', 'bsky']), /منتشر بمصدرين: /);
+  assert.match(why(null, ['gtrends', 'bsky', 'hn']), /منتشر بـ3 مصادر: /);
+  assert.match(why({ t: 1500, at0: T0 - HOUR, geo: ['US', 'GB'] }, ['gtrends', 'bsky']), /ترند بدولتين/);
+  assert.match(why({ t: 1500, at0: T0 - HOUR, geo: ['US', 'GB', 'CA'] }, ['gtrends', 'bsky']), /ترند بـ3 دول/);
+});
+
 test('before the usual levels are known nothing is called a strong signal', () => {
   const { items } = loud();
   const st = N.updateTrends(N.emptyTrends(), items, T0);
