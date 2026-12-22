@@ -1,0 +1,52 @@
+# Checks the market every 15 minutes and sends NEW signals to Telegram (or ntfy).
+# Off until you add the repository variable MONITOR_ENABLED = true
+# (Settings → Secrets and variables → Actions → Variables). Secrets it reads:
+# TELEGRAM_BOT_TOKEN, optional TELEGRAM_CHAT_ID, NTFY_TOPIC and HL_ADDRESS (your
+# Phantom EVM address, to watch your own positions read-only). It never trades.
+name: Market monitor
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: market-monitor
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    if: vars.MONITOR_ENABLED == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Restore what was already sent
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .monitor-state
+          key: monitor-state-${{ github.run_id }}
+          restore-keys: monitor-state-
+      - name: Scan and notify
+        run: node monitor/scan.mjs
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          HL_ADDRESS: ${{ secrets.HL_ADDRESS }}
+          APP_URL: ${{ vars.APP_URL }}
+      - name: Remember what was sent
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .monitor-state
+          key: monitor-state-${{ github.run_id }}

@@ -1,0 +1,19 @@
+{
+  "name": "moner-hunter",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Personal day-trading assistant PWA: Solana meme-coin scanner and Hyperliquid (Phantom Perps) leverage signals.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test",
+    "monitor": "node monitor/scan.mjs",
+    "monitor:dry": "node monitor/scan.mjs --dry-run --fixtures",
+    "start": "node monitor/live.mjs",
+    "live": "node monitor/live.mjs",
+    "live:dry": "node monitor/live.mjs --dry-run --fixtures",
+    "serve": "python3 -m http.server 8080 --directory docs"
+  }
+}

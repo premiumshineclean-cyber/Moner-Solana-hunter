@@ -1,0 +1,33 @@
+{
+  "minQuality": "medium",
+  "onlySuitable": true,
+  "memeLevels": ["passed", "caution"],
+  "digestHourUtc": 6,
+  "positions": {
+    "liqAlertPct": 3,
+    "remindHours": 2,
+    "dailyLossPct": 3
+  },
+  "perps": {
+    "tf": "1h",
+    "top": 20,
+    "bars": 5000,
+    "maxOpenRiskPct": 3,
+    "accountUsd": 1000,
+    "riskPct": 1,
+    "levCap": 20
+  },
+  "memes": {
+    "enabled": true,
+    "screenTop": 8,
+    "minLiquidity": 10000,
+    "minMcap": 20000,
+    "maxMcap": 50000000,
+    "minVolH1": 3000,
+    "minAgeMin": 10,
+    "maxAgeDays": 30,
+    "accountUsd": 1000,
+    "memeAllocPct": 15,
+    "memePerTradePct": 10
+  }
+}
