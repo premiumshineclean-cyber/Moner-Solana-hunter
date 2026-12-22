@@ -14,7 +14,7 @@ import { launchPick, perpPick, memePick, buildPicks, PICK_CAP } from '../docs/js
 import { leverageTable } from '../docs/js/engines/leverage.js';
 import { memePlan } from '../docs/js/engines/memePlan.js';
 import { scanMemes, chartRows, judgeRows, sortRows } from '../docs/js/engines/memes.js';
-import { launchForensics, tokenHistory, pumpCurve } from '../docs/js/data/chain.js';
+import { launchForensics, firstBlock, pumpCurve } from '../docs/js/data/chain.js';
 
 relaxLimits();
 setFetch(globalThis.createMockFetch());
@@ -414,9 +414,11 @@ test('a graduated coin is read through its bonding curve, not its own endless hi
     return base(url, init);
   });
   try {
-    const h = await tokenHistory(good.mint);
+    const h = await firstBlock(good.mint);
     assert.deepEqual(asked, [curve]);
-    assert.ok(h.bundlePct > 0 && !h.error);
+    assert.ok(Math.abs(h.bundlePct - 2.5) < 1e-9 && !h.error, `${h.bundlePct}`);
+    assert.ok(Math.abs(h.bundleNowPct - 1.25) < 1e-9, 'half of it is still held');
+    assert.equal(h.partial, false);
   } finally {
     setFetch(globalThis.createMockFetch());
   }

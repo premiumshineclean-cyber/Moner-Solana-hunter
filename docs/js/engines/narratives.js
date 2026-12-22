@@ -1,7 +1,7 @@
 // World trends for the launch hunt. Meme coins are named after whatever the
 // world is talking about, so the server reads public trend feeds (Google
-// Trends, Google News, Reddit, Hacker News, Wikipedia's most read, CoinGecko
-// and DexScreener trending) every few minutes and keeps, for every word and
+// Trends, Google News, Bluesky, Mastodon, Reddit, Hacker News, Wikipedia's most
+// read, CoinGecko and DexScreener trending) every few minutes and keeps, for every word and
 // two-word phrase, how much it is in the feeds now against its usual level.
 // A phrase that is suddenly everywhere is hot; a launch named after a hot
 // phrase gets a score boost and, if it is among the first few, an alert. Hot
@@ -14,13 +14,18 @@ export const SRC_AR = {
   gtrends: 'ترند جوجل',
   gnews: 'أخبار جوجل',
   reddit: 'ريديت',
+  bsky: 'بلوسكاي',
+  masto: 'ماستودون',
+  kym: 'Know Your Meme',
   hn: 'Hacker News',
   wiki: 'الأكثر قراءة بويكيبيديا',
   coingecko: 'الرائج بـ CoinGecko',
   dexmetas: 'سرديات DexScreener',
 };
 
-const SRC_W = { gtrends: 3, gnews: 1.5, reddit: 1, hn: 1, wiki: 2, coingecko: 2, dexmetas: 2 };
+const SRC_W = { gtrends: 3, gnews: 1.5, reddit: 1, bsky: 2, masto: 1.2, kym: 2, hn: 1, wiki: 2, coingecko: 2, dexmetas: 2 };
+// Feeds that are themselves a list of what is trending, not a page of posts.
+const TREND_FEEDS = new Set(['gtrends', 'bsky', 'kym', 'coingecko', 'dexmetas']);
 
 export const TREND = {
   alpha: 1 / 144,        // baseline follows about a day of 10-minute ticks
@@ -30,6 +35,9 @@ export const TREND = {
   keepTerms: 15000,
   keepSeen: 4000,
   firstLaunches: 3,      // alert for the first three coins on a phrase
+  histTerms: 80,         // terms whose heat is remembered tick by tick
+  histPoints: 36,        // six hours of ten-minute ticks
+  searchKeepMs: 48 * 3600_000,
 };
 
 export const STOP = new Set(`a an the and or but if then than so of to in on at by for from with without into onto over under about after before
@@ -109,11 +117,60 @@ javier diego jorge alejandro fernando ricardo mohamed mohammed muhammad ahmed al
 pierre jean luca marco giovanni hans karl lars erik charlie mike dave jim jimmy tom tommy bob rob danny matt tony andy jeff greg joey josh jake
 luke max sophie kate katie liz beth jen jenny meg molly lucy ella mia zoe chloe`.split(/\s+/));
 
-// A match between two sides ("rio ave vs benfica") is a fixture, not a trend.
-const FIXTURE = new Set(['vs', 'v', 'versus']);
+// Names that are in the news every day and say nothing alone: who published
+// it, where, when, and which team played.
+const PUBLISHERS = `bbc cnn reuters nyt nytimes guardian msnbc nbc cbs npr pbs forbes bloomberg politico axios verge techcrunch wired espn yahoo
+buzzfeed newsweek telegraph independent mirror dailymail tmz variety billboard ign cnet engadget gizmodo mashable aljazeera substack youtube
+facebook instagram tiktok twitter linkedin whatsapp telegram discord twitch netflix hulu disney spotify wikipedia google microsoft amazon apple
+newsmax breitbart sky itv channel4 ap afp cnbc marketwatch barrons fortune insider vox slate salon atlantic economist
+costco walmart target kroger aldi lidl tesco asda sainsburys ikea starbucks mcdonalds wendys kfc subway chipotle dominos walgreens cvs publix
+lowes nike adidas paypal venmo zelle fedex usps irs medicare`;
+const PLACES = `italian french german spanish japanese korean mexican canadian australian irish scottish welsh dutch swiss swedish polish
+ukrainian turkish iranian israeli palestinian arab brazilian usa america britain england scotland wales ireland london manchester liverpool birmingham leeds paris france germany berlin munich
+italy rome milan spain madrid barcelona portugal lisbon netherlands amsterdam belgium brussels switzerland geneva austria vienna poland warsaw
+ukraine kyiv russia moscow belarus romania bulgaria greece athens turkey istanbul ankara sweden norway denmark finland iceland israel gaza
+palestine lebanon beirut syria damascus iraq baghdad iran tehran yemen saudi arabia qatar doha dubai emirates kuwait jordan egypt cairo libya
+tunisia algeria morocco sudan nigeria lagos kenya nairobi ethiopia ghana congo somalia uganda zimbabwe china beijing shanghai taiwan taipei
+hong kong japan tokyo korea seoul pyongyang india delhi mumbai pakistan islamabad lahore bangladesh dhaka lanka nepal afghanistan kabul
+thailand bangkok vietnam hanoi malaysia singapore indonesia jakarta philippines manila australia sydney melbourne brisbane perth zealand
+auckland canada toronto vancouver montreal ottawa alberta ontario quebec mexico cuba havana haiti jamaica venezuela caracas colombia bogota
+ecuador peru lima chile santiago argentina brazil paulo alabama alaska arizona arkansas california colorado connecticut delaware florida
+hawaii idaho illinois indiana iowa kansas kentucky louisiana maine maryland massachusetts michigan minnesota mississippi missouri montana
+nebraska nevada hampshire jersey york carolina dakota ohio oklahoma oregon pennsylvania rhode tennessee texas utah vermont virginia washington
+wisconsin wyoming chicago houston phoenix philadelphia dallas austin seattle denver boston detroit nashville portland vegas memphis louisville
+baltimore milwaukee albuquerque tucson fresno sacramento atlanta miami oakland minneapolis tulsa tampa orleans cleveland honolulu anaheim
+orlando pittsburgh cincinnati angeles francisco diego antonio brooklyn manhattan queens bronx europe asia africa pacific atlantic arctic
+antarctica gulf mediterranean caribbean`;
+const CALENDAR = `january february march april june july august september october november december monday tuesday wednesday thursday friday
+saturday sunday christmas xmas easter thanksgiving halloween hanukkah ramadan eid diwali valentines nye`;
+const TEAMS = `cardinals falcons ravens bills panthers bears bengals browns cowboys broncos lions packers texans colts jaguars chiefs raiders
+chargers rams dolphins vikings patriots saints giants jets eagles steelers 49ers niners seahawks buccaneers bucs titans commanders hawks celtics
+nets hornets bulls cavaliers cavs mavericks mavs nuggets pistons warriors rockets pacers clippers lakers grizzlies heat bucks timberwolves
+wolves pelicans knicks thunder magic sixers 76ers suns blazers spurs raptors jazz wizards diamondbacks braves orioles cubs reds guardians rockies
+tigers astros royals angels dodgers marlins brewers twins mets yankees athletics phillies pirates padres mariners rays rangers bluejays nationals
+bruins sabres flames hurricanes blackhawks avalanche oilers kraken wild canadiens predators devils islanders senators flyers penguins sharks blues
+lightning leafs canucks knights capitals arsenal chelsea tottenham everton villa newcastle fulham brentford wolverhampton bournemouth
+sunderland burnley benfica porto juventus napoli inter roma lazio atalanta bayern dortmund leverkusen leipzig psg marseille lyon ajax feyenoord
+psv celtic sevilla villarreal betis valencia bilbao sociedad galatasaray fenerbahce besiktas flamengo palmeiras corinthians hilal nassr ittihad`;
+export const TEAM_NAMES = new Set(TEAMS.split(/\s+/).filter(Boolean));
+export const CALENDAR_WORDS = new Set(CALENDAR.split(/\s+/).filter(Boolean));
+export const NAMES_ALONE = new Set(`${PUBLISHERS} ${PLACES} ${CALENDAR} ${TEAMS}`.split(/\s+/).filter(Boolean));
+
+// Searches people make every day for a fact, not a story: a fixture, a score, a
+// draw, a forecast, a puzzle, a listing, a share price.
+const QUERY = new Set(`vs v versus fixture fixtures score scores standings schedule lineup lineups roster kickoff playoff playoffs odds
+prediction predictions fantasy betting weather forecast radar temperature snowfall lottery lotto powerball millions euromillions jackpot numbers
+wordle quordle strands connections crossword sudoku horoscope horoscopes hints answers stock stocks shares earnings premarket futures dividend
+nasdaq dow s&p ftse login password tickets ticket showtimes episode episodes recap spoilers finale timetable obituary obituaries coupon
+coupons outage nfl nba mlb nhl wnba ncaa ufc wwe mls epl f1 nascar pga lpga atp wta fifa uefa laliga bundesliga ipl odi t20 semifinal
+semifinals quarterfinal quarterfinals highlights fc afc cf solstice equinox moonrise sunrise sunset salary networth hours price prices
+symptoms alert alerts warning advisory recall near`.split(/\s+/));
 
 const isWord = (w) => w.length >= 3 && /\p{L}/u.test(w) && !STOP.has(w);
-const isTerm = (w) => isWord(w) && !COMMON.has(w) && !FIRST_NAMES.has(w);
+const isTerm = (w) => isWord(w) && !COMMON.has(w) && !FIRST_NAMES.has(w) && !NAMES_ALONE.has(w) && !QUERY.has(w);
+
+// A search for a fact rather than a story. Used on whole titles of trend feeds.
+export const isQuery = (words) => words.some((w) => QUERY.has(w));
 
 // Distinctive words and two-word phrases of a headline: everyday words and
 // first names never stand alone, and a phrase needs one distinctive word.
@@ -135,9 +192,22 @@ export function termsOf(title) {
 export function phraseOf(title) {
   const p = normPhrase(String(title || '').replace(/\s*\([^)]*\)/g, ''));
   const words = p.split(' ').filter(Boolean);
-  if (!words.length || words.length > 4 || words.some((w) => FIXTURE.has(w))) return '';
+  if (!words.length || words.length > 4 || isQuery(words)) return '';
   if (p.length < 3 || STOP.has(p) || (words.length === 1 && !isTerm(p))) return '';
+  // A place, a date, a team or a publisher with only everyday words around it
+  // ("manchester united", "new york") is no story.
+  if (!words.some(isTerm) && words.some((w) => !isWord(w) || NAMES_ALONE.has(w))) return '';
   return p;
+}
+
+// Every term an item carries, the way updateTrends counts them.
+export function itemTerms(it) {
+  const terms = new Set(it?.phrase && isQuery(normPhrase(it.title).split(' ')) ? [] : termsOf(it?.title));
+  if (it?.phrase) {
+    const p = phraseOf(it.title);
+    if (p) terms.add(p);
+  }
+  return terms;
 }
 
 // --- feeds ---------------------------------------------------------------------
@@ -186,12 +256,16 @@ export function parseRss(xml) {
 
 const safeLink = (u) => (typeof u === 'string' && /^https:\/\//i.test(u) ? u.slice(0, 400) : '');
 
-export function itemsFromGoogleTrends(xml, now) {
+// `traffic` is the floor Google prints ("200+", "50K+"): how it climbs from one
+// reading to the next is the growth of the search.
+export function itemsFromGoogleTrends(xml, now, geo = '') {
   return parseRss(xml).map((x) => ({
     src: 'gtrends',
+    geo,
     title: x.title,
     url: safeLink(x.news[0]?.url) || '',
     headline: x.news[0]?.title || '',
+    traffic: x.traffic,
     at: Number.isFinite(x.at) ? x.at : now,
     w: SRC_W.gtrends + (x.traffic > 0 ? Math.log10(x.traffic) / 2 : 0),
     phrase: true,
@@ -216,6 +290,49 @@ export function itemsFromReddit(json, now) {
       url: typeof d.permalink === 'string' ? `https://www.reddit.com${d.permalink}`.slice(0, 400) : '',
       at: Number.isFinite(d.created_utc) ? d.created_utc * 1000 : now,
       w: SRC_W.reddit + Math.log10(1 + Math.max(0, Number(d.ups) || 0)) / 4,
+    }));
+}
+
+// Bluesky's own list of trending topics.
+export function itemsFromBluesky(json, now) {
+  return (json?.trends || json?.topics || [])
+    .filter((t) => t && typeof (t.displayName || t.topic) === 'string')
+    .slice(0, 30)
+    .map((t) => ({
+      src: 'bsky',
+      title: String(t.displayName || t.topic).slice(0, 80),
+      url: typeof t.link === 'string' && t.link.startsWith('/') ? `https://bsky.app${t.link}`.slice(0, 400) : safeLink(t.link),
+      headline: typeof t.description === 'string' ? t.description.slice(0, 200) : '',
+      at: Number.isFinite(Date.parse(t.startedAt)) ? Date.parse(t.startedAt) : now,
+      w: SRC_W.bsky + Math.log10(1 + Math.max(0, Number(t.postCount) || 0)) / 4 + (t.status === 'hot' ? 0.5 : 0),
+      phrase: true,
+    }));
+}
+
+// Know Your Meme's news: a headline there names the meme in quotation marks.
+export function itemsFromKym(xml, now) {
+  return parseRss(xml).slice(0, 40).map((x) => {
+    const quoted = x.title.match(/["\u201c\u2018']([^"\u201d\u2019']{3,40})["\u201d\u2019']/);
+    return {
+      src: 'kym', title: quoted ? quoted[1] : x.title, headline: x.title, url: safeLink(x.link),
+      at: Number.isFinite(x.at) ? x.at : now, w: SRC_W.kym, ...(quoted ? { phrase: true } : {}),
+    };
+  });
+}
+
+// Mastodon's trending hashtags, with how many accounts used each one today.
+export function itemsFromMastodon(json, now) {
+  return (Array.isArray(json) ? json : [])
+    .filter((t) => typeof t?.name === 'string')
+    .slice(0, 30)
+    .map((t) => ({
+      src: 'masto',
+      // A hashtag is one word; its capitals, when kept, show where words begin.
+      title: t.name.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').slice(0, 80),
+      url: safeLink(t.url),
+      at: now,
+      w: SRC_W.masto + Math.log10(1 + Math.max(0, Number(t.history?.[0]?.accounts) || 0)) / 4,
+      phrase: true,
     }));
 }
 
@@ -258,6 +375,32 @@ export function itemsFromDexMetas(list, now) {
 
 export const emptyTrends = () => ({ v: 1, ticks: 0, terms: {}, updatedAt: 0, sources: {} });
 
+// How often a phrase is searched, from the first reading to the last, with the
+// countries it trends in.
+function noteSearch(st, phrase, it, now) {
+  if (!phrase) return;
+  st.search ||= {};
+  const s = (st.search[phrase] ||= { at0: now, t0: it.traffic, at: now, t: it.traffic, geo: [] });
+  // Two countries can print different floors in one tick: the larger one counts.
+  s.t = s.at === now ? Math.max(s.t, it.traffic) : it.traffic;
+  s.at = now;
+  if (it.geo && !s.geo.includes(it.geo)) s.geo.push(it.geo);
+}
+
+// The heat of the strongest terms, tick by tick, so that a story still climbing
+// can be told from one already cooling.
+function remember(st, heat, now, C) {
+  st.hist ||= {};
+  const top = [...heat].sort((a, b) => b[1].w - a[1].w).slice(0, C.histTerms).map(([t]) => t);
+  for (const t of new Set([...top, ...Object.keys(st.hist)])) {
+    const h = (st.hist[t] ||= []);
+    h.push([now, Math.round((heat.get(t)?.w || 0) * 10) / 10]);
+    if (h.length > C.histPoints) h.splice(0, h.length - C.histPoints);
+    if (h.every(([, w]) => w === 0) || (h.length >= 6 && h.slice(-6).every(([, w]) => w === 0))) delete st.hist[t];
+  }
+  for (const [p, s] of Object.entries(st.search || {})) if (now - s.at > C.searchKeepMs) delete st.search[p];
+}
+
 // One tick: `items` is everything the feeds hold right now. A term's heat is
 // the weight of the items that hold it; its baseline is the slow average of
 // that heat, so a word that is in the news every day never looks new.
@@ -267,11 +410,8 @@ export function updateTrends(state, items, now, C = TREND) {
   const bySrc = {};
   for (const it of items || []) {
     bySrc[it.src] = (bySrc[it.src] || 0) + 1;
-    const terms = new Set(termsOf(it.title));
-    if (it.phrase) {
-      const p = phraseOf(it.title);
-      if (p) terms.add(p);
-    }
+    const terms = itemTerms(it);
+    if (it.src === 'gtrends' && it.traffic > 0) noteSearch(st, phraseOf(it.title), it, now);
     for (const t of terms) {
       const h = heat.get(t) || { w: 0, srcs: new Set(), sample: null };
       h.w += it.w || 1;
@@ -295,6 +435,7 @@ export function updateTrends(state, items, now, C = TREND) {
     for (const s of h.srcs) rec.srcs[s] = now;
     rec.sample = { title: h.sample.title.slice(0, 200), url: h.sample.url, src: h.sample.src };
   }
+  remember(st, heat, now, C);
   const names = Object.keys(st.terms);
   if (names.length > C.keepTerms) {
     names.sort((a, b) => (st.terms[a].last - st.terms[b].last) || (st.terms[a].ema - st.terms[b].ema));
@@ -317,7 +458,7 @@ export function hotTerms(state, now, { limit = 30, dedupe = true, C = TREND } = 
     if (!(r.heat > 0)) continue;
     const div = diversity(r, now, C);
     const srcsNow = Object.keys(r.srcs).filter((s) => r.srcs[s] === r.last && r.last === state.updatedAt);
-    const trendFeed = srcsNow.some((s) => s === 'gtrends' || s === 'coingecko' || s === 'dexmetas');
+    const trendFeed = srcsNow.some((s) => TREND_FEEDS.has(s));
     const rising = isWarm && r.heat >= 3 && div >= 2 && r.rise >= 2;
     if (!rising && !trendFeed) continue;
     const ageMs = now - r.first;
@@ -380,7 +521,8 @@ export function matchLaunch(l, hot, recent, now, C = TREND) {
   const k = launchKey(l, now);
   let best = null;
   for (const h of hot || []) {
-    if (h.crypto) continue;
+    // `grim`: a death or a disaster (engines/early.js) is not a trend to ride.
+    if (h.crypto || h.grim) continue;
     const m = nameMatch(k, h);
     if (!m) continue;
     const others = countLaunches(h, recent, now, C);

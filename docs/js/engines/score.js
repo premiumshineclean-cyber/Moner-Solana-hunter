@@ -170,7 +170,7 @@ function start(F, now) {
   const ageText = `عمرها ${duration(min * 60_000)}`;
   return build('start', [
     !fin(min) ? [-1, 'عمرها مش معروف'] : min < 30 ? [-5, `${ageText}: وقت القنّاصين`] : min < 360 ? [0, ageText] : min < 1440 ? [1, ageText] : min <= 20160 ? [3, `${ageText}: نجت من أول يوم`] : [0, ageText],
-    !fin(b) ? [-4, 'المحافظ المجمّعة (Bundles) مش معروفة'] : b < 3 ? [3, fin(bought) && bought >= 5 ? `البندل اشترى ${p0(bought)} بالبداية وضل معه ${b.toFixed(1)}%` : `المحافظ المجمّعة معها ${b.toFixed(1)}% بس`] : b < 10 ? [-3, `المحافظ المجمّعة معها ${b.toFixed(1)}%`] : [-12, `المحافظ المجمّعة معها ${b.toFixed(1)}%: بتقدر تبيع دفعة وحدة`],
+    !fin(b) ? [-4, 'المحافظ المجمّعة (Bundles) مش معروفة'] : b < 3 ? (bought >= 5 ? [bought >= 10 ? 0 : 1, `البندل اشترى ${p0(bought)} بالبداية وضل معه ${b.toFixed(1)}% (باع أو نقل الباقي)`] : [3, `المحافظ المجمّعة معها ${b.toFixed(1)}% بس`]) : b < 10 ? [-3, `المحافظ المجمّعة معها ${b.toFixed(1)}%`] : [-12, `المحافظ المجمّعة معها ${b.toFixed(1)}%: بتقدر تبيع دفعة وحدة`],
     sn > 15 ? [-4, `القنّاصون أخدوا ${p0(sn)} بأول البلوكات`] : fin(sn) && sn <= 5 ? [1, 'قنّاصين قلال بالبداية'] : null,
   ], F.bundled || F.createdAt, fin(b));
 }
@@ -252,7 +252,9 @@ export function tally(factors, { base = SCORE_BASE, weights = null, caps = [], m
   const raw = clamp(base + parts.reduce((s, p) => s + p.pts, 0), 0, 100);
   const limits = caps.filter((c) => c && c.cap < raw).sort((a, b) => a.cap - b.cap);
   const score = Math.round(Math.min(raw, max, ...limits.map((c) => c.cap)));
-  return { score, raw: Math.round(raw), parts, limits };
+  // The points before any learned weight: what the outcomes are learned from.
+  const points = Object.fromEntries(factors.map((f) => [f.key, r1(f.pts)]));
+  return { score, raw: Math.round(raw), parts, limits, points };
 }
 
 // One word on what to do, why, and what would change it. Suitable needs the

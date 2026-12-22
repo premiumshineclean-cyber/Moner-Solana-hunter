@@ -40,6 +40,7 @@ const judged = (kind, j, extra) => ({
   score: j.score,
   parts: j.parts.filter((p) => p.pts !== 0 || p.label),
   raw: j.raw,
+  points: j.points,
   verdict: j.verdict,
   confidence: j.confidence,
   limits: j.limits,

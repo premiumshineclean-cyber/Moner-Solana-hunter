@@ -130,12 +130,13 @@ function factsOf(row, { rug, trench: tr, gecko = null, mintAcc = null, onchain =
 
 // The judged score of each row, from its facts, its plan, the market around it
 // and any world trend its name rides. Cheap: run again whenever one changes.
+// `weights` are the learned ones, by kind (engines/outcomes.js).
 export function judgeRows(rows, { now = Date.now(), regime = null, hot = null, weights = null } = {}) {
   for (const r of rows || []) {
     if (!r?.facts) continue;
     if (hot) r.trend = trendOf(r, hot, now) || null;
     const confidence = memeConfidence(r.facts, { now, chart: Boolean(r.plan?.impulse), regime });
-    r.judge = judgeMeme(r, { now, regime, weights, confidence });
+    r.judge = judgeMeme(r, { now, regime, weights: weights?.meme, confidence });
     r.rank = r.judge.score;
   }
   return rows;

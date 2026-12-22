@@ -33,6 +33,7 @@ import { setSocketFactory } from '../docs/js/data/pumpportal.js';
 import { setFetch, relaxLimits } from '../docs/js/data/http.js';
 import { dataDir, readJson, writeJson } from './store.mjs';
 import { createHunter, hunterLine } from './hunter.mjs';
+import { createBundleBook } from './bundles.mjs';
 import { createApi } from './api.mjs';
 import { createCommandBot } from './telegram.mjs';
 
@@ -162,7 +163,8 @@ async function run(argv) {
   } else {
     console.warn('No WebSocket in this Node version (needs 22+): radar off, scans only.');
   }
-  hunter = createHunter({ radar, dir: store, persistent: Boolean(store) && persistent, send: (a) => send.push(a), settings, version: versionOf() });
+  const bundles = createBundleBook({ file: store ? join(store, 'bundles.json') : null, rpcUrl: settings.rpcUrl });
+  hunter = createHunter({ radar, dir: store, persistent: Boolean(store) && persistent, send: (a) => send.push(a), settings, version: versionOf(), bundles });
   console.log(store ? `data: ${dir}${persistent ? '' : ' (temporary: attach a volume to keep learning across deploys)'}` : 'data: not kept (dry run)');
 
   // Trends first, so launches arriving at once can already match them.
@@ -191,7 +193,7 @@ async function run(argv) {
   const scanArgs = [...(dry ? ['--dry-run'] : []), ...(fixtures ? ['--fixtures'] : [])];
   if (fixtures) {
     await sleep(1500);
-    hunter.onScan(await scanOnce(scanArgs));
+    hunter.onScan(await scanOnce(scanArgs, hunter.scanHooks()));
     await hunter.tick();
     if (radar) {
       const st = radar.status();
@@ -223,7 +225,7 @@ async function run(argv) {
   timers.push(setInterval(() => { hunter.newsTick().catch((e) => console.warn('trends failed:', e.message)); }, NEWS_MS));
   setTimeout(() => { hunter.newsTick().catch((e) => console.warn('trends failed:', e.message)); }, 5000);
   for (;;) {
-    try { hunter.onScan(await scanOnce(scanArgs)); } catch (e) { console.error('scan failed:', e.message); }
+    try { hunter.onScan(await scanOnce(scanArgs, hunter.scanHooks())); } catch (e) { console.error('scan failed:', e.message); }
     if (radar) {
       radar.saveHistory();
       console.log(radarLine(radar.status(), radar.list('all'), Date.now()));

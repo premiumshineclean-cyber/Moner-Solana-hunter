@@ -83,6 +83,8 @@ const limiters = {
   jupiter: new Limiter({ perMinute: 28, minIntervalMs: 1000, burst: 6 }),
   // The public RPC allows 40 calls of one method per 10 s per IP; stay under it.
   solana: new Limiter({ perMinute: 90, minIntervalMs: 280 }),
+  // Reads nobody is waiting for (old coins' first blocks): out of the radar's way.
+  solanaBack: new Limiter({ perMinute: 40, minIntervalMs: 500, burst: 10 }),
   solanaCustom: new Limiter({ perMinute: 300, minIntervalMs: 100 }),
   ipfs: new Limiter({ perMinute: 60, minIntervalMs: 200 }),
   trench: new Limiter({ perMinute: 20, minIntervalMs: 1000 }),

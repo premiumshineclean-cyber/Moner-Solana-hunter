@@ -59,6 +59,8 @@ const SHELL = [
   'js/engines/score.js',
   'js/engines/judge.js',
   'js/engines/launchTrace.js',
+  'js/engines/outcomes.js',
+  'js/engines/early.js',
   'js/ta/backtest.js',
   'js/ta/indicators.js',
   'js/ta/mtf.js',

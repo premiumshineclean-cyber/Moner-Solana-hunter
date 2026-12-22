@@ -38,13 +38,14 @@ const BAD_REQUEST = new Set([-32600, -32601, -32602, -32700]);
 // otherwise it moves to the next public endpoint when one refuses, is busy,
 // cannot be reached or answers that it cannot serve this (a node that is behind
 // or keeps no old transactions), and keeps using the one that answered. With
-// `orNull`, a null answer is also asked of the next endpoint.
-export function rpcClient(rpcUrl = '') {
+// `orNull`, a null answer is also asked of the next endpoint. `background`
+// reads have their own, slower pace.
+export function rpcClient(rpcUrl = '', { background = false } = {}) {
   const custom = typeof rpcUrl === 'string' && /^https:\/\//i.test(rpcUrl.trim()) ? rpcUrl.trim() : '';
   let id = 0;
   const call = async (url, method, params, retries) => {
     id += 1;
-    const r = await fetchJSON(url, { source: 'solana-rpc', limiter: custom ? 'solanaCustom' : 'solana', method: 'POST', body: { jsonrpc: '2.0', id, method, params }, timeoutMs: 20000, retries });
+    const r = await fetchJSON(url, { source: 'solana-rpc', limiter: custom ? 'solanaCustom' : background ? 'solanaBack' : 'solana', method: 'POST', body: { jsonrpc: '2.0', id, method, params }, timeoutMs: 20000, retries });
     if (r?.error) throw Object.assign(new Error(`RPC ${method}: ${r.error.message || r.error.code}`), { rpcError: true, code: Number(r.error.code) });
     return r?.result;
   };
@@ -232,11 +233,52 @@ export async function heldNow(mint, accounts, rpc = rpcClient()) {
   } catch { return null; }
 }
 
-// The first blocks of a coin that has been trading for a while: through its
-// bonding curve when it came from pump.fun, else through the coin itself.
-export async function tokenHistory(mint, { rpcUrl = '', pages = 8, maxTx = 30, now = Date.now } = {}) {
-  const via = await pumpCurve(mint);
-  return launchForensics(mint, { curve: via, via, migrated: true, rpcUrl, pages, maxTx, now });
+// Who bought in the very block a coin was created in, and what they still hold,
+// for a coin that has been trading for a while. Read through its bonding curve
+// when it came from pump.fun, else through the coin itself, and only what this
+// one question needs. { tooMany } when its creation is too many pages back.
+export async function firstBlock(mint, { rpcUrl = '', pages = 12, maxTx = 24, retryMs = 1500, now = Date.now } = {}) {
+  if (!isAddress(mint)) throw new Error('عنوان العملة غير صالح');
+  const rpc = rpcClient(rpcUrl, { background: true });
+  const curve = await pumpCurve(mint);
+  const address = curve || mint;
+  let first = [];
+  let before;
+  let reached = false;
+  let seen = 0;
+  for (let p = 0; p < pages && !reached; p++) {
+    const page = await rpc('getSignaturesForAddress', [address, before ? { limit: 1000, before, commitment: 'confirmed' } : { limit: 1000, commitment: 'confirmed' }]);
+    if (!Array.isArray(page) || !page.length) { reached = seen > 0; break; }
+    seen += page.length;
+    // Only the oldest slot read so far matters.
+    const ok = page.filter((s) => s && !s.err && Number.isFinite(s.slot));
+    const all = [...first, ...ok];
+    const slot = Math.min(...all.map((s) => s.slot));
+    first = all.filter((s) => s.slot === slot);
+    before = page[page.length - 1].signature;
+    reached = page.length < 1000;
+  }
+  if (!reached) return { tooMany: true, txCount: seen, checkedAt: now() };
+  if (!first.length) return { error: 'ما لقينا عمليات لهاي العملة', checkedAt: now() };
+  const txs = {};
+  for (let round = 0; round < 2; round++) {
+    const left = first.slice(-maxTx).filter((s) => !txs[s.signature]);
+    if (!left.length) break;
+    if (round) await new Promise((r) => setTimeout(r, retryMs));
+    for (const s of left) {
+      try { txs[s.signature] = await rpc('getTransaction', [s.signature, TX_OPTS], { orNull: true }); } catch { /* counted as missing */ }
+    }
+  }
+  let supply = PUMP.supply;
+  try { supply = tokenAmount((await rpc('getTokenSupply', [mint]))?.value) || PUMP.supply; } catch { /* the pump.fun billion */ }
+  const out = forensicsFromChain({ sigs: first, txs, mint, curve, supply });
+  if (out.error) return { ...out, checkedAt: now() };
+  let nowPct = out.bundlePct === 0 ? 0 : NaN;
+  if (out.bundleAccounts.length) {
+    const left = await heldNow(mint, out.bundleAccounts, rpc);
+    if (left !== null) nowPct = Math.min(out.bundlePct, (left / (out.mayhem ? PUMP.supply : supply)) * 100);
+  }
+  return { bundlePct: out.bundlePct, bundleNowPct: nowPct, bundlers: out.bundlers, accounts: out.bundleAccounts, partial: out.bundlePartial, supply: out.mayhem ? PUMP.supply : supply, dev: out.dev, checkedAt: now() };
 }
 
 // Tokens a wallet received since its last seen signature. The first call for a

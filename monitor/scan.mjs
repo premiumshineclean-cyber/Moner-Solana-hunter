@@ -18,7 +18,10 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanPerps } from '../docs/js/engines/perps.js';
-import { scanMemes, chartRows } from '../docs/js/engines/memes.js';
+import { scanMemes, chartRows, judgeRows, sortRows } from '../docs/js/engines/memes.js';
+import { fearGreed, globalMarket } from '../docs/js/data/solana.js';
+import { marketRegime } from '../docs/js/engines/regime.js';
+import { perpPick } from '../docs/js/engines/picks.js';
 import { setFetch, relaxLimits } from '../docs/js/data/http.js';
 import { setCandleBackend } from '../docs/js/data/candleStore.js';
 import { strategyBoard, pausedIds } from '../docs/js/engines/scoreboard.js';
@@ -61,7 +64,10 @@ function crowdText(side, crowd) {
   return '';
 }
 
-export function perpMessage(r, url) {
+// The judgement in one line, for the messages.
+const judgeLine = (j) => (j?.verdict ? `الدرجة ${j.score}/100 — ${j.verdict.ar} · الثقة بالبيانات ${j.confidence.pct}%` : '');
+
+export function perpMessage(r, url, judge = null) {
   const s = r.signal;
   const p = r.plan;
   const e = r.evals[s.strategy];
@@ -69,6 +75,7 @@ export function perpMessage(r, url) {
   return [
     `${p.side === 'long' ? '🟢' : '🔴'} إشارة جديدة: ${r.coin} ${f.SIDE_AR[p.side]}`,
     `${strategyById(s.strategy)?.name} — فريم ${tfLabel(r.tf)} — جودة ${f.QUALITY_AR[r.quality]}`,
+    judgeLine(judge),
     `الدخول ${f.price(p.limitEntry ?? p.entry)} | الوقف ${f.price(p.stop)} (${f.pct(p.stopPct * sign, 2)})`,
     `الأهداف ${p.targets.map(f.price).join(' / ')}`,
     `رافعة آمنة حتى ${p.safeLeverage}× | التصفية على ${Math.round(p.leverage)}×: ${f.price(p.liq)}`,
@@ -86,9 +93,11 @@ export function memeMessage(r, url) {
   const p = r.plan;
   return [
     `🎯 ميم في منطقة دخول: ${r.symbol}`,
+    judgeLine(r.judge),
     `الفحص: ${r.screen.ar.verdict}`,
     `القيمة السوقية ${f.usd(r.mcap)} | ساعة ${f.pct(r.chg.h1, 0)}`,
     p.zone ? `منطقة الدخول ${f.price(p.zone.lo)} - ${f.price(p.zone.hi)} | الوقف ${f.price(p.stop)}` : `الوقف ${f.price(p.stop)}`,
+    r.judge?.explosive ? `قابلية الانفجار: ${r.judge.explosive.ar} (${r.judge.explosive.score}/100)` : '',
     'عند 2x اسحب رأس مالك.',
     `https://dexscreener.com/solana/${r.pairAddress}`,
     url ? `${url}#/meme/${encodeURIComponent(r.mint)}` : '',
@@ -103,18 +112,22 @@ export const chartMemes = (memes, settings = {}, limit = 10) => chartRows(memes?
 
 // New perp signals and meme entries not sent before. Read-only: the caller marks
 // what was actually delivered, so a failed send is retried on the next run.
-export function collectMessages({ perps, memes, config, state, url, now = Date.now() }) {
+// With `onlySuitable` a judged signal goes out only when it suits an entry now;
+// the others are still followed on paper, so the choice can be checked.
+export function collectMessages({ perps, memes, config, state, url, now = Date.now(), judgeOf = () => null }) {
   const seen = state.seen || {};
   const out = [];
+  const suits = (j) => !config.onlySuitable || !j?.verdict || j.verdict.key === 'enter';
   for (const r of perps?.results || []) {
     const s = r.signal;
     if (!s || s.status !== 'valid' || !r.plan) continue;
     if ((QUALITY_RANK[r.quality] ?? 0) < (QUALITY_RANK[config.minQuality] ?? 1)) continue;
     const key = perpKey(r);
-    if (!seen[key]) out.push({ key, text: perpMessage(r, url) });
+    const j = judgeOf(r);
+    if (!seen[key] && suits(j)) out.push({ key, text: perpMessage(r, url, j) });
   }
   for (const r of memes?.rows || []) {
-    if (!config.memeLevels.includes(r.screen?.level) || r.plan?.stage !== 'zone') continue;
+    if (!config.memeLevels.includes(r.screen?.level) || r.plan?.stage !== 'zone' || !suits(r.judge)) continue;
     const key = `meme|${r.mint}|${new Date(now).toISOString().slice(0, 10)}`;
     if (!seen[key]) out.push({ key, text: memeMessage(r, url) });
   }
@@ -176,7 +189,10 @@ export async function deliver(text, state) {
   return ok;
 }
 
-export async function main(argv) {
+// `hooks` come from the always-on watcher: `enrich` reads first blocks from the
+// chain (monitor/bundles.mjs), `context` gives the learned weights, the hot
+// world trends and the leverage trades' paper record.
+export async function main(argv, hooks = {}) {
   const args = new Set(argv);
   const dry = args.has('--dry-run');
   const fixtures = args.has('--fixtures');
@@ -197,13 +213,20 @@ export async function main(argv) {
   const paused = [...pausedIds(strategyBoard({ paper: state.ledger || [], overrides: config.perps.strategyOverride || {} }))];
   let perps = null;
   let memes = null;
+  const mood = Promise.all([fearGreed().catch(() => null), globalMarket().catch(() => null)]);
   try {
     perps = await scanPerps({ settings: { ...config.perps, paused }, onProgress: (m) => console.log(m) });
   } catch (e) { console.warn('perps scan failed:', e.message); }
+  const [fng, global] = await mood;
+  const regime = marketRegime({ perps: perps?.results, fng, global, at: perps?.at });
+  if (regime) console.log(`market: ${regime.level} ${regime.score}`);
+  const ctx = { regime, ...(hooks.context?.() || {}) };
   if (config.memes.enabled) {
     try {
-      memes = await scanMemes({ settings: config.memes, onProgress: (m) => console.log(m) });
+      memes = await scanMemes({ settings: { ...config.memes, rpcUrl: process.env.SOLANA_RPC_URL || '' }, onProgress: (m) => console.log(m), enrich: hooks.enrich || null, ctx });
       console.log(`charted ${await chartMemes(memes, config.memes)} meme(s)`);
+      judgeRows(memes.rows, ctx);
+      sortRows(memes.rows);
     } catch (e) { console.warn('meme scan failed:', e.message); }
   }
   if (!perps && !memes) process.exitCode = 1;
@@ -232,7 +255,12 @@ export async function main(argv) {
       items.push(...lossLimitAlert({ trips: roundTrips(fills).closed, accountValue: acc.accountValue, now, config: config.positions, seen: state.seen || {}, url }));
     } catch (e) { console.warn('daily loss check failed:', e.message); }
   }
-  items.push(...collectMessages({ perps, memes, config, state, url, now }));
+  const judged = new Map();
+  const judgeOf = (r) => {
+    if (!judged.has(r.coin)) judged.set(r.coin, perpPick(r, { paperByStrategy: ctx.paperByStrategy || {}, settings: config.perps, now: Date.now(), scanAt: perps?.at, regime, weights: ctx.weights }));
+    return judged.get(r.coin);
+  };
+  items.push(...collectMessages({ perps, memes, config, state, url, now, judgeOf }));
   items.push(...collectOutcomes(state, url));
   if (perps && (fixtures || digestDue(state, now, config.digestHourUtc))) {
     items.push({ key: digestKey(now), text: digestMessage({ perps, state, now, url }) });
@@ -252,7 +280,7 @@ export async function main(argv) {
       if (await deliver(it.text, state)) delivered.push(...keysOf(it));
     }
   }
-  if (dry) return { perps, memes, state };
+  if (dry) return { perps, memes, state, regime };
   markSeen(state, delivered, now);
   // Every valid signal is followed as a paper trade, sent or not, so the
   // server's track record does not depend on Telegram. Only the results of
@@ -260,7 +288,7 @@ export async function main(argv) {
   const sent = new Set(delivered);
   const valid = (perps?.results || []).filter((r) => r.signal?.status === 'valid' && r.plan
     && (QUALITY_RANK[r.quality] ?? 0) >= (QUALITY_RANK[config.minQuality] ?? 1));
-  trackDelivered(state, valid, now);
+  trackDelivered(state, valid, now, judgeOf);
   for (const t of state.tracked || []) {
     const key = `perp|${t.id}`;
     if (!t.sent) t.sent = sent.has(key) || Boolean(state.seen?.[key]);
@@ -270,7 +298,7 @@ export async function main(argv) {
   // opened or closed position is announced again if sending failed.
   if (positions && positions.items.every((it) => sent.has(it.key))) state.pos = positions.snapshot;
   if (!fixtures) saveState(stateFile, state);
-  return { perps, memes, state };
+  return { perps, memes, state, regime };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

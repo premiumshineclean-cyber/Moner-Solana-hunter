@@ -19,11 +19,15 @@ const lines = (...a) => a.filter(Boolean).join('\n');
 
 // --- results of the signals that were sent -------------------------------
 
-export function trackDelivered(state, results, now = Date.now()) {
+// `judgeOf(r)` gives the pick a signal was judged as: its score and points stay
+// with the trade, so results can be compared with what was thought of it.
+export function trackDelivered(state, results, now = Date.now(), judgeOf = () => null) {
   const list = state.tracked || (state.tracked = []);
   let added = 0;
   for (const r of results) {
-    const t = paperFromPlan(r, { now, auto: true, feePct: PHANTOM_FEE_PCT });
+    const j = judgeOf(r);
+    const t = paperFromPlan(r, { now, auto: true, feePct: PHANTOM_FEE_PCT, score: j?.score ?? null, factors: j?.points || null });
+    if (t && j?.verdict) t.verdict = j.verdict.key;
     if (!t || list.some((x) => x.id === t.id)) continue;
     list.push(t);
     added += 1;
@@ -53,6 +57,7 @@ export function outcomeMessage(t, url) {
   return lines(
     `${CLOSED[t.reason] || 'انتهت'}: ${head}`,
     `النتيجة ${f.r(t.R)} بعد الرسوم`,
+    t.marks ? `أقصى ربح مرّت فيه ${f.r(t.mfeR, 1)}، وأقصى خسارة ${f.r(t.maeR, 1)}` : '',
     `الدخول ${f.price(t.entry)} ← الخروج ${f.price(t.exitPx)}${took}`,
     link(url, 'paper'),
     DISCLAIMER,
@@ -75,7 +80,11 @@ export function settleOutcomes(state, deliveredKeys) {
   for (const t of state.tracked || []) {
     // A trade whose signal was never sent has no result message to wait for.
     if (!ACTIVE.has(t.status) && (t.sent === false || done.has(outcomeKey(t)))) {
-      ledger.push({ id: t.id, coin: t.coin, side: t.side, strategy: t.strategy, quality: t.quality, status: t.status, reason: t.reason, R: t.R, exitAt: t.exitAt });
+      ledger.push({
+        id: t.id, coin: t.coin, side: t.side, strategy: t.strategy, quality: t.quality, status: t.status, reason: t.reason, R: t.R, exitAt: t.exitAt,
+        ...(t.marks ? { mfeR: t.mfeR, maeR: t.maeR, marks: t.marks } : {}),
+        ...(Number.isFinite(t.score) ? { score: t.score, f: t.f || null, verdict: t.verdict || null } : {}),
+      });
     } else keep.push(t);
   }
   state.tracked = keep;

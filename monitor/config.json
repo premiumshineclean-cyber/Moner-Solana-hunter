@@ -1,5 +1,6 @@
 {
   "minQuality": "medium",
+  "onlySuitable": true,
   "memeLevels": ["passed", "caution"],
   "digestHourUtc": 6,
   "positions": {
