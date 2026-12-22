@@ -8,7 +8,7 @@ import { readJson, writeJson } from './store.mjs';
 const MIN = 60_000;
 // `reader` changes with how a first block is read: what an older one wrote is
 // neither used nor kept from being read again.
-export const BUNDLE = { reader: 2, budgetMs: 80_000, refreshMs: 120 * MIN, retryMs: 45 * MIN, giveUpMs: 24 * 60 * MIN, keep: 800, showMs: 48 * 60 * MIN };
+export const BUNDLE = { reader: 3, budgetMs: 80_000, soonMs: 10 * MIN, refreshMs: 120 * MIN, retryMs: 45 * MIN, giveUpMs: 24 * 60 * MIN, keep: 800, showMs: 48 * 60 * MIN };
 
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -35,7 +35,7 @@ export function createBundleBook({ file = null, rpcUrl = '', now = () => Date.no
     const b = book.get(mint);
     if (!b || b.v !== BUNDLE.reader) return true;
     // Given up on while its launch time was not known: worth another try once it is.
-    if (b.failAt) return (b.tooMany && !b.timed && createdAt > 0) || t - b.failAt >= (b.tooMany ? BUNDLE.giveUpMs : BUNDLE.retryMs);
+    if (b.failAt) return (b.tooMany && !b.timed && createdAt > 0) || t - b.failAt >= (b.tooMany ? BUNDLE.giveUpMs : b.soon ? BUNDLE.soonMs : BUNDLE.retryMs);
     return Boolean(b.accounts?.length) && b.now > 0.5 && t - b.at >= BUNDLE.refreshMs;
   };
 
@@ -51,7 +51,9 @@ export function createBundleBook({ file = null, rpcUrl = '', now = () => Date.no
     try { r = await read(mint, { rpcUrl, now, createdAt }); } catch (e) { r = { error: e.message }; }
     book.delete(mint);
     if (r.tooMany || r.error || !fin(r.bundlePct) || (r.partial && r.bundlePct < 10)) {
-      book.set(mint, { v: BUNDLE.reader, failAt: t, tooMany: Boolean(r.tooMany), timed: createdAt > 0, why: r.tooMany ? 'too many trades' : r.why || r.error || 'partial' });
+      // A node that was busy or had not caught up may well answer next time.
+      const soon = Boolean(r.soon || r.partial || (r.error && !r.why && !r.implausible));
+      book.set(mint, { v: BUNDLE.reader, failAt: t, soon, tooMany: Boolean(r.tooMany), timed: createdAt > 0, why: r.tooMany ? 'too many trades' : r.why || r.error || 'partial' });
       return 'failed';
     }
     book.set(mint, { v: BUNDLE.reader, bought: r2(r.bundlePct), now: fin(r.bundleNowPct) ? r2(r.bundleNowPct) : null, n: r.bundlers, partial: Boolean(r.partial), accounts: r.accounts?.slice(0, 60) || [], supply: r.supply, at: t });
@@ -82,7 +84,7 @@ export function createBundleBook({ file = null, rpcUrl = '', now = () => Date.no
           busy = false;
           if (count.read + count.refreshed + count.failed) {
             save();
-            const reasons = Object.entries(why).map(([k, n]) => `${k} ${n}`).join(', ');
+            const reasons = Object.entries(why).map(([k, n]) => `${n} ${k}`).join(', ');
             log.log?.(`first blocks: ${count.read} read, ${count.refreshed} refreshed, ${count.failed} failed${reasons ? ` (${reasons})` : ''}`);
           }
         }

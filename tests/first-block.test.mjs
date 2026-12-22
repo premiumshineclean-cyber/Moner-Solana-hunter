@@ -134,12 +134,51 @@ test('the book drops what an older reader wrote and says why a reading failed', 
   assert.deepEqual(book.recent(t), {});
   await book.fill(['old', 'lost', 'busy', 'cut']);
   assert.deepEqual(asked.splice(0), ['old false', 'lost false', 'busy false', 'cut false'], 'an old failure is tried again at once');
-  assert.equal(lines[0], 'first blocks: 2 read, 0 refreshed, 2 failed (too many trades 1, not the launch 1)');
+  assert.equal(lines[0], 'first blocks: 2 read, 0 refreshed, 2 failed (1 too many trades, 1 not the launch)');
   t += 60_000;
   await book.fill(['busy', 'cut'], { born: () => t - HOUR });
   assert.deepEqual(asked, ['busy true'], 'its launch time is worth another try; a cut history waits');
   assert.equal(book.facts('busy').bundled, 1);
-  assert.equal(BUNDLE.reader, 2);
+});
+
+// Solana's own node answers a transaction on its third try, or never; the other
+// one keeps no old transactions.
+async function readPublic(answersAt) {
+  resetRpcPreference();
+  const c = chainOf({ trades: 300 });
+  const tries = {};
+  setFetch(async (url, init) => {
+    const b = JSON.parse(init.body);
+    if (b.method !== 'getTransaction') return c.fetch(url, init);
+    if (!url.includes('mainnet-beta')) return answer(b, { result: null });
+    const sig = b.params[0];
+    tries[sig] = (tries[sig] || 0) + 1;
+    return sig === 'good-create' && tries[sig] < answersAt ? new Response('{}', { status: 503 }) : c.fetch(url, init);
+  });
+  try {
+    return { tries, r: await firstBlock(good.mint, { background: false, retryMs: 1 }) };
+  } finally {
+    resetRpcPreference();
+    setFetch(globalThis.createMockFetch());
+  }
+}
+
+test('the one node that keeps the launch is waited for when it is busy', async () => {
+  const { r } = await readPublic(3);
+  assert.ok(Math.abs(r.bundlePct - 2.5) < 1e-9, JSON.stringify(r));
+});
+
+test('a launch that cannot be read says why, asks for nothing more, and is tried again soon', async () => {
+  const { r, tries } = await readPublic(Infinity);
+  assert.equal(r.why, 'launch not read: 503');
+  assert.deepEqual(Object.keys(tries), ['good-create']);
+  let t = Date.now();
+  let reads = 0;
+  const book = createBundleBook({ now: () => t, read: async (m) => { reads += 1; return m === 'busy' ? r : { error: 'x', why: 'not the launch' }; }, held: async () => 1, log: { log() {}, warn() {} } });
+  await book.fill(['busy', 'cut']);
+  t += BUNDLE.soonMs;
+  await book.fill(['busy', 'cut']);
+  assert.equal(reads, 3, 'only the busy one');
 });
 
 test('the scan tells the book when each coin launched, by the earliest source', async () => {

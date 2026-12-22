@@ -41,7 +41,9 @@ const BAD_REQUEST = new Set([-32600, -32601, -32602, -32700]);
 // or keeps no old transactions), and keeps using the one that answered. With
 // `orNull`, a null answer is also asked of the next endpoint. Only Solana's own
 // keeps the whole history, so an `archive` question goes there first, unless it
-// refused this network lately. `background` reads have their own, slower pace.
+// refused this network lately, and is waited for when it is busy: the others
+// would only say they do not have it. `note` hears why an endpoint did not
+// answer. `background` reads have their own, slower pace.
 export function rpcClient(rpcUrl = '', { background = false } = {}) {
   const custom = typeof rpcUrl === 'string' && /^https:\/\//i.test(rpcUrl.trim()) ? rpcUrl.trim() : '';
   let id = 0;
@@ -51,7 +53,7 @@ export function rpcClient(rpcUrl = '', { background = false } = {}) {
     if (r?.error) throw Object.assign(new Error(`RPC ${method}: ${r.error.message || r.error.code}`), { rpcError: true, code: Number(r.error.code) });
     return r?.result;
   };
-  return async (method, params, { orNull = false, archive = false } = {}) => {
+  return async (method, params, { orNull = false, archive = false, note = null } = {}) => {
     if (custom) {
       try { return await call(custom, method, params, 2); } catch (e) { throw e.rpcError ? e : rpcFailure(e, true); }
     }
@@ -61,13 +63,14 @@ export function rpcClient(rpcUrl = '', { background = false } = {}) {
     for (let k = 0; k < PUBLIC_RPCS.length; k++) {
       const i = (from + k) % PUBLIC_RPCS.length;
       try {
-        const out = await call(PUBLIC_RPCS[i], method, params, k === PUBLIC_RPCS.length - 1 ? 2 : 0);
+        const out = await call(PUBLIC_RPCS[i], method, params, k === PUBLIC_RPCS.length - 1 || (archive && i === 0) ? 2 : 0);
         if (orNull && (out === null || out === undefined)) { empty = true; continue; }
         if (!archive) preferred = i;
         return out;
       } catch (e) {
         if (e.rpcError && BAD_REQUEST.has(e.code)) throw e;
         if (i === 0 && (e.status === 401 || e.status === 403)) refusedAt = Date.now();
+        note?.(e);
         last = e;
       }
     }
@@ -314,18 +317,26 @@ export async function firstBlock(mint, { rpcUrl = '', createdAt = NaN, backgroun
   if (seen && !reached) return { tooMany: true, txCount: seen, checkedAt: now() };
   if (!first.length) return { error: 'ما لقينا عمليات لهاي العملة', why: 'nothing on the chain', checkedAt: now() };
   const txs = {};
+  let said = 'no answer';
+  const note = (e) => { said = String(e.status || e.code || e.message || said).slice(0, 40); };
+  const read = async (s) => {
+    try { txs[s.signature] = await rpc('getTransaction', [s.signature, TX_OPTS], { orNull: true, archive: true, note }); } catch (e) { note(e); }
+    return txs[s.signature];
+  };
+  const pause = () => new Promise((r) => setTimeout(r, retryMs));
+  // The launch first: it is the oldest, so the last one here, and without it
+  // the rest of its block says nothing.
+  const own = first[first.length - 1];
+  if (!(await read(own))) { await pause(); await read(own); }
+  const launch = txs[own.signature];
+  if (!launch) return { error: 'ما قدرنا نقرأ عملية الإطلاق نفسها، جرّب بعد شوي', why: `launch not read: ${said}`, soon: true, checkedAt: now() };
+  if (!isLaunch(launch, mint)) return { ...NOT_LAUNCH, checkedAt: now() };
   for (let round = 0; round < 2; round++) {
     const left = first.slice(-maxTx).filter((s) => !txs[s.signature]);
     if (!left.length) break;
-    if (round) await new Promise((r) => setTimeout(r, retryMs));
-    for (const s of left) {
-      try { txs[s.signature] = await rpc('getTransaction', [s.signature, TX_OPTS], { orNull: true, archive: true }); } catch { /* counted as missing */ }
-    }
+    if (round) await pause();
+    for (const s of left) await read(s);
   }
-  // Newest first, so the launch itself is the last one.
-  const launch = txs[first[first.length - 1].signature];
-  if (!launch) return { error: 'ما قدرنا نقرأ عملية الإطلاق نفسها، جرّب بعد شوي', why: 'launch not read', checkedAt: now() };
-  if (!isLaunch(launch, mint)) return { ...NOT_LAUNCH, checkedAt: now() };
   let supply = PUMP.supply;
   try { supply = tokenAmount((await rpc('getTokenSupply', [mint]))?.value) || PUMP.supply; } catch { /* the pump.fun billion */ }
   const out = forensicsFromChain({ sigs: first, txs, mint, curve, supply });

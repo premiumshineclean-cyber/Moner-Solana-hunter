@@ -355,3 +355,12 @@ test('what people look up about a thing is not a story of its own', () => {
   for (const t of ['money purchase', 'prize money', 'payment dates', 'server status', 'funding']) assert.deepEqual(terms(t), [], t);
   assert.ok(terms('xbox server status').includes('xbox server status'), 'the search itself still counts');
 });
+
+test('a shelf of coins is not a story waiting for its first coin', () => {
+  const now = Date.now();
+  const hot = (term) => ({ term, heat: 9, rise: 5, sources: ['gnews', 'dexmetas', 'gtrends'], fresh: true, first: now, crypto: false, solo: true, plain: false });
+  const item = (title) => ({ src: 'dexmetas', title, w: 2, at: now, phrase: true });
+  const names = (list) => E.earlySignals({ hot: list.map(hot), items: list.map(item), state: N.emptyTrends(), now }).list.map((x) => x.term);
+  assert.deepEqual(names(['dog', 'capybara']), ['capybara']);
+  assert.deepEqual(names(['clima']), [], 'the weather, in the language it was looked up in');
+});

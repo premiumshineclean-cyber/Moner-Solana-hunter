@@ -13,7 +13,7 @@
 // death and disaster are never offered: coins on them are scams on grief.
 //
 // Pure: feeds, launches and the clock come in.
-import { TREND, SRC_AR, TEAM_NAMES, CALENDAR_WORDS, FIRST_NAMES, normPhrase, itemTerms, nameMatch, warm } from './narratives.js';
+import { TREND, SRC_AR, CRYPTO_GENERIC, TEAM_NAMES, CALENDAR_WORDS, FIRST_NAMES, normPhrase, itemTerms, nameMatch, warm } from './narratives.js';
 
 const MIN = 60_000;
 const HOUR = 3600_000;
@@ -35,7 +35,7 @@ const LEX = {
   finance: words(`stock stocks share earnings revenue profit profits ipo bond bonds yields fed inflation jobs unemployment gdp mortgage bank banks
     layoffs recession nasdaq dow dividend merger acquisition lawsuit settlement recall quarterly investors ceo billion trillion tariff tariffs`),
   weather: words(`weather storm storms snow snowstorm blizzard hurricane tornado tornadoes typhoon cyclone flooding floods flood heatwave forecast rain
-    winds freezing advisory evacuation`),
+    winds freezing advisory evacuation clima tiempo tormenta lluvia nieve pronostico temperatura`),
   culture: words(`meme memes viral tiktok brainrot skibidi sigma rizz rizzler aura gyatt ohio goon npc slop challenge dance cringe copypasta catchphrase
     shitpost delulu looksmaxxing mewing yeet yapping trolling prank internet tiktoker streamer youtuber influencer emoji gen-z zoomer lore`),
   animal: words(`dog dogs puppy puppies cat cats kitten kittens kitty squirrel squirrels hippo hippos hippopotamus penguin penguins capybara raccoon
@@ -370,6 +370,8 @@ export function earlySignals({ hot = [], items = [], state, now, forecaster, rec
   if (lost) dropped.thin = lost;
   for (const raw of clusterTopics(fit, items)) {
     if (raw.crypto) continue;
+    // "Dog" is a whole shelf of coins, not a story still waiting for its first.
+    if (raw.term.split(' ').every((w) => CRYPTO_GENERIC.has(w))) { dropped.generic = (dropped.generic || 0) + 1; continue; }
     const kind = kindOf(raw.term, raw.titles);
     if (DROP_KINDS.has(kind)) { dropped[kind] = (dropped[kind] || 0) + 1; continue; }
     const t = { ...raw, kind, known, search: searchOf(raw, state) };
