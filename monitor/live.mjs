@@ -9,7 +9,8 @@
 //   node monitor/live.mjs --dry-run --fixtures    offline check on the test data, stops by itself
 //
 // Environment, all optional except where messages go:
-//   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, NTFY_TOPIC   where messages go (as for scan.mjs)
+//   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, NTFY_TOPIC   where messages go (as for scan.mjs);
+//                     without a token the log has a link that takes one (connect.mjs)
 //   HL_ADDRESS        your Phantom EVM address, read only, for position alerts
 //   APP_URL           the app's address, for links in messages
 //   RADAR_KEYWORDS    words to alert on, separated by commas
@@ -36,6 +37,7 @@ import { createHunter, hunterLine } from './hunter.mjs';
 import { createBundleBook } from './bundles.mjs';
 import { createApi } from './api.mjs';
 import { createCommandBot } from './telegram.mjs';
+import { createConnect } from './connect.mjs';
 import { telegramToken } from './telegramApi.mjs';
 import { defang } from './botText.mjs';
 
@@ -174,9 +176,8 @@ async function run(argv) {
   }
   const bundles = createBundleBook({ file: store ? join(store, 'bundles.json') : null, rpcUrl: settings.rpcUrl });
   let bot = null;
-  const token = telegramToken();
   // What the app shows about the bot: never its name or who owns it.
-  const telegram = () => (!token ? 'none' : dry ? 'dry' : !bot ? 'alerts' : bot.state);
+  const telegram = () => (!telegramToken() ? 'none' : dry ? 'dry' : !bot ? 'alerts' : bot.state);
   hunter = createHunter({ radar, dir: store, persistent: Boolean(store) && persistent, send: (a) => send.push(a), settings, version: versionOf(), bundles, telegram });
   console.log(store ? `data: ${dir}${persistent ? '' : ' (temporary: attach a volume to keep learning across deploys)'}` : 'data: not kept (dry run)');
 
@@ -187,9 +188,18 @@ async function run(argv) {
     console.log(`radar on: ${settings.radarKeywords.length} keyword(s), ${settings.trackedDevs.length} developer(s), ${settings.trackedWallets.length} wallet(s), alerts from ${settings.radarMinScore}/100`);
   }
 
-  const api = createApi({ snapshot: () => hunter.snapshot(), health: () => hunter.health() });
   const say = hunter.replies;
-  if (token && !dry && process.env.TELEGRAM_COMMANDS !== 'off') bot = createCommandBot({ token, dir: store, handlers: say });
+  // The bot runs from the token in the server's variables or, without one, from
+  // the token given on the connect page. One that Telegram refuses opens the
+  // page again.
+  function startBot() {
+    if (!telegramToken() || dry || process.env.TELEGRAM_COMMANDS === 'off') return;
+    bot?.stop();
+    bot = createCommandBot({ token: telegramToken(), dir: store, handlers: say, onRefused: () => connect?.open() });
+    bot.start();
+  }
+  const connect = store ? createConnect({ dir: store, onToken: startBot }) : null;
+  const api = createApi({ snapshot: () => hunter.snapshot(), health: () => hunter.health(), connect });
   const timers = [];
 
   const stop = () => {
@@ -229,8 +239,8 @@ async function run(argv) {
   process.on('SIGINT', stop);
   const port = Number(process.env.PORT) || 8080;
   api.listen(port, () => console.log(`api on :${port} (GET /health, /api/v1/snapshot)`));
-  if (bot) bot.start();
-  else if (!token) console.warn('telegram: no token, so no bot and no alerts. Add TELEGRAM_BOT_TOKEN (from @BotFather) to this service\'s variables, deploy, then send the bot any message.');
+  startBot();
+  if (!telegramToken()) console.warn('telegram: no token, so no bot and no alerts. Add TELEGRAM_BOT_TOKEN (from @BotFather) to this service\'s variables, deploy, then send the bot any message.');
   timers.push(setInterval(() => { hunter.tick().catch((e) => console.warn('hunter tick failed:', e.message)); }, TICK_MS));
   timers.push(setInterval(() => { hunter.newsTick().catch((e) => console.warn('trends failed:', e.message)); }, NEWS_MS));
   setTimeout(() => { hunter.newsTick().catch((e) => console.warn('trends failed:', e.message)); }, 5000);

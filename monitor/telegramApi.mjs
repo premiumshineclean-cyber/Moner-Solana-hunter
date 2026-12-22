@@ -4,9 +4,11 @@ const NAMES = ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_TOKEN', 'BOT_TOKEN'];
 const MAX = 4000; // Telegram's limit is 4096 characters
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+let kept = ''; // the token given to the running server (connect.mjs)
+
 // The bot's token from the environment, under any of its usual names, without
 // the quotes, spaces or "bot" that come along when it is pasted.
-export function telegramToken(env = process.env) {
+export function envToken(env = process.env) {
   for (const name of NAMES) {
     const v = String(env[name] || '').trim().replace(/^["'`]+|["'`]+$/g, '').replace(/^bot(?=\d)/i, '').trim();
     if (v) return v;
@@ -14,7 +16,15 @@ export function telegramToken(env = process.env) {
   return '';
 }
 
+export const keepToken = (token) => { kept = token; };
+
+// The token to use: the environment's, else the one the server was given.
+export const telegramToken = (env = process.env) => envToken(env) || kept;
+
 export const tokenLooksRight = (t) => /^\d{6,12}:[\w-]{30,60}$/.test(t);
+
+// The token inside whatever was pasted: alone, or @BotFather's whole message.
+export const tokenIn = (text) => String(text || '').match(/\d{6,12}:[\w-]{30,60}(?![\w-])/)?.[0] || '';
 
 export async function callTelegram(token, method, body = {}, { timeoutMs = 15_000, signal, fetchImpl = (...a) => globalThis.fetch(...a) } = {}) {
   const limit = AbortSignal.timeout(timeoutMs);

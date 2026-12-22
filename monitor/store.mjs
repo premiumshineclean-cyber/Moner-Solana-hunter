@@ -23,9 +23,9 @@ export function readJson(file, fallback = null) {
   try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 
-export function writeJson(file, value) {
+export function writeJson(file, value, mode = 0o666) {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(value));
+  writeFileSync(tmp, JSON.stringify(value), { mode });
   renameSync(tmp, file);
 }
