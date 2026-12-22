@@ -212,6 +212,14 @@ export function learnWeights(samples, current = {}, opts = {}) {
 // --- the book of outcomes ---------------------------------------------------------------
 
 const emptyKind = () => ({ weights: {}, log: [], at: 0 });
+// The weights a kind moved to, strongest move first, and why it has not moved.
+export const movedWeights = (v) => Object.entries(v?.weights || {}).filter(([, w]) => Math.abs(w - 1) >= 0.02).sort((a, b) => Math.abs(b[1] - 1) - Math.abs(a[1] - 1));
+export function waitAr(v) {
+  if (!v?.wait) return '';
+  if (v.wait.n < v.needN) return `الأوزان بتبلّش تتعدّل بعد ${v.needN} نتيجة كاملة (هلق ${v.wait.n})`;
+  return `بدها ${v.needEach} ناجحة و${v.needEach} فاشلة ع الأقل لتقارن (هلق ${v.wait.pos} ناجحة من ${v.wait.n})`;
+}
+
 const emptyState = () => ({ v: 1, open: [], done: [], kinds: { meme: emptyKind(), launch: emptyKind(), perp: emptyKind() } });
 
 export function createOutcomes(saved = null, opts = {}) {

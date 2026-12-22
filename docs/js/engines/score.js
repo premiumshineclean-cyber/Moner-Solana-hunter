@@ -106,6 +106,7 @@ function authority(F) {
 
 const MONTHS = ['شهر', 'شهرين', 'أشهر', 'شهر'];
 const YEARS = ['سنة', 'سنتين', 'سنين', 'سنة'];
+const POINTS = ['نقطة وحدة', 'نقطتين', 'نقاط', 'نقطة'];
 const daysAr = (d) => (d < 60 ? duration(Math.max(d, 1 / 24) * 86_400_000) : d < 730 ? count(Math.round(d / 30), MONTHS) : count(Math.round(d / 365), YEARS));
 
 function lpFactor(F) {
@@ -280,7 +281,7 @@ export function verdictOf({ score, confidence = null, red = [], caps = [], good 
     key: 'wait',
     ar: VERDICTS.wait.ar,
     why: why.length ? why : [`الدرجة ${score}، وأقل درجة للدخول ${enterMin}`],
-    need: block.find((x) => x.need)?.need || need || (score < enterMin ? `لسا ناقصها ${enterMin - score} نقطة لتصير مناسبة` : ''),
+    need: block.find((x) => x.need)?.need || need || (score < enterMin ? `لسا ناقصها ${count(enterMin - score, POINTS)} لتصير مناسبة` : ''),
   };
 }
 

@@ -163,7 +163,8 @@ test('the recommendation is always one of three plain answers', () => {
   assert.equal(verdictOf({ score: 95, confidence: conf(90), red: [{ text: 'باع' }] }).key, 'risky');
   const near = verdictOf({ score: 50, confidence: conf(90) });
   assert.equal(near.key, 'wait');
-  assert.match(near.need, /5 نقطة/);
+  assert.match(near.need, /5 نقاط/);
+  assert.match(verdictOf({ score: 54, confidence: conf(90) }).need, /نقطة وحدة/);
 });
 
 test('explosive potential is about fuel, apart from safety', () => {

@@ -8,14 +8,14 @@
 // named after a story that is suddenly everywhere. The app and the Telegram
 // commands read its snapshot. It never trades.
 import { join } from 'node:path';
-import { pairsFor, searchPairs, trendingMetas } from '../docs/js/data/solana.js';
+import { isMint, pairsFor, searchPairs, trendingMetas } from '../docs/js/data/solana.js';
 import { fetchJSON, fetchText, health as sourceHealth } from '../docs/js/data/http.js';
 import { createLearner, launchFeatures, LEARN } from '../docs/js/engines/launchLearn.js';
 import * as N from '../docs/js/engines/narratives.js';
 import { earlySignals, createForecaster, launchesOn, coinStatus, kindOf } from '../docs/js/engines/early.js';
 import { openSpot, stepSpot, markSpot, needsMark, maxUp, maxDown, spotStats, spotEquity } from '../docs/js/engines/spotPaper.js';
-import { buildPicks, comparePicks, launchPick, PICK_STRONG } from '../docs/js/engines/picks.js';
-import { judgeRows } from '../docs/js/engines/memes.js';
+import { buildPicks, comparePicks, launchPick } from '../docs/js/engines/picks.js';
+import { analyzeToken, judgeRows } from '../docs/js/engines/memes.js';
 import { createOutcomes } from '../docs/js/engines/outcomes.js';
 import { sourceReport } from '../docs/js/engines/quality.js';
 import { val } from '../docs/js/engines/facts.js';
@@ -25,10 +25,10 @@ import { strategyById } from '../docs/js/ta/strategies.js';
 import { ACTIVE, paperHorizons } from '../docs/js/engines/paper.js';
 import * as f from '../docs/js/ui/format.js';
 import { readJson, writeJson } from './store.mjs';
+import * as say from './botText.mjs';
 
 const MIN = 60_000;
 const HOUR = 3600_000;
-const DISCLAIMER = 'هذه معلومات تعليمية، وليست نصيحة مالية.';
 const UA = { 'User-Agent': 'MonerSolanaHunter/1.0 (personal trend watcher; https://github.com/premiumshineclean-cyber/Moner-Solana-hunter)' };
 
 const wikiUrl = (now) => {
@@ -70,6 +70,7 @@ export const HUNT = {
   watchPerHour: 12,    // launches watched only to compare with the promising ones
   oldEvery: 5,         // coins watched for over an hour are priced every fifth tick
   earlyPerDay: 5,      // "no coin yet" alerts a day at most
+  askMs: 20_000,       // reading a coin's first block when the owner asks about it
 };
 // Shapes of price a paper trade is not opened on: nothing to learn from buying
 // what the plan itself says to wait for.
@@ -124,7 +125,7 @@ const slimMeme = (r) => ({
   bundled: val(r.facts, 'bundled') ?? null,
 });
 
-export function createHunter({ radar = null, dir = null, persistent = false, now = () => Date.now(), send = () => {}, settings = {}, feeds = FEEDS, version = '', bundles = null, log = console } = {}) {
+export function createHunter({ radar = null, dir = null, persistent = false, now = () => Date.now(), send = () => {}, settings = {}, feeds = FEEDS, version = '', bundles = null, telegram = () => null, log = console } = {}) {
   const file = (name) => (dir ? join(dir, name) : null);
   const load = (name, fb) => (dir ? readJson(file(name), fb) : fb);
   const learner = createLearner(load('learn.json', null));
@@ -385,6 +386,7 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
   const scanHooks = () => ({
     context: () => ({ hot: hotAll, weights: outcomes.weights(), paperByStrategy: paperByStrategy() }),
     enrich: bundles ? (rows) => bundles.fill(rows.map((r) => r.mint)) : null,
+    digest: () => say.digestLines(snapshot()),
   });
 
   // --- world trends ------------------------------------------------------------------
@@ -552,7 +554,7 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
     return {
       v: 1,
       at: t,
-      server: { startedAt, version, persistent },
+      server: { startedAt, version, persistent, telegram: telegram() },
       radar: st ? { state: st.state, counts: st.counts, early: st.early, hour: radar.hourCount(), lastAt: st.lastAt } : null,
       scans: lastScan ? {
         at: lastScan.at,
@@ -574,7 +576,7 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
         ticks: trends.ticks,
         updatedAt: trends.updatedAt,
         feeds: Object.fromEntries(Object.entries(feedStatus).map(([k, v]) => [k, { ok: v.ok, fail: v.fail, items: v.items, at: v.at, error: v.error, pausedUntil: v.pausedUntil }])),
-        hot: hot.slice(0, 30).map((h) => ({ term: h.term, heat: h.heat, rise: h.rise, sources: h.sources, fresh: h.fresh, first: h.first, crypto: h.crypto, sample: h.sample })),
+        hot: hot.slice(0, 30).map((h) => ({ term: h.term, heat: h.heat, rise: h.rise, sources: h.sources, fresh: h.fresh, first: h.first, crypto: h.crypto, sample: h.sample, launches: h.crypto ? 0 : N.countLaunches(h, recent, t) })),
         prelaunch: pre.map((p) => ({ term: p.term, heat: p.heat, sources: p.sources, whyAr: p.whyAr, fresh: p.fresh, first: p.first, sample: p.sample, launches: p.launches, exists: p.exists || null })),
         alerts: trendAlerts.slice(0, 20),
         early: { at: early.at, known: early.known, dropped: early.dropped, list: early.list, record: forecaster.summary() },
@@ -588,73 +590,46 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
     };
   }
 
-  // --- Telegram command replies ---------------------------------------------------------
+  // --- the bot's replies ------------------------------------------------------------------
 
-  function topText(n = 3) {
-    if (!picks.list.length) return ['ما في صفقة بتستاهل هلق: لا إشارة رافعة مجرّبة ولا إطلاق نظيف ولا ميم بمنطقة الدخول.', 'الانتظار كمان قرار.', DISCLAIMER].join('\n');
-    const best = picks.list[0];
-    const out = best.score >= PICK_STRONG
-      ? ['🎯 أقوى الصفقات هلق:']
-      : [`⚠️ ولا صفقة قوية هلق: أعلى تقييم ${best.score}/100. هدول الأقرب، والانتظار كمان قرار:`];
-    for (const [i, p] of picks.list.slice(0, n).entries()) {
-      if (p.kind === 'perp') {
-        const pl = p.plan;
-        const levs = (p.lev?.rows || []).map((r) => `${r.lev}x ${r.status === 'safe' ? '✓' : r.status === 'tight' ? '⚠' : '✗'}`).join(' ');
-        out.push(`${i + 1}) ${p.title} ${f.SIDE_AR[p.side]} — ${p.score}/100 (${strategyById(p.strategy)?.name || p.strategy})`);
-        out.push(`   ادخل ${f.price(pl.entry)} · وقف ${f.price(pl.stop)} (${pl.stopPct.toFixed(1)}%) · هدف ${f.price(pl.target)}`);
-        out.push(`   الرافعة: آمنة لحد ${pl.safeLeverage}x · ${levs}`);
-      } else {
-        out.push(`${i + 1}) ${p.title} ${p.kind === 'launch' ? 'إطلاق جديد' : 'ميم'} — ${p.score}/100`);
-      }
-      const top = p.parts.filter((x) => x.pts > 0).sort((a, b) => b.pts - a.pts).slice(0, 2).map((x) => x.label).join('، ');
-      if (top) out.push(`   ليش: ${top}`);
+  // One coin the owner asks about, judged now with what the server already
+  // knows. A pair's address, as in a DexScreener link, leads to its coin.
+  async function coin(address) {
+    const t = now();
+    const judge = async (mint) => {
+      if (bundles) await bundles.fill([mint], { budgetMs: HUNT.askMs }).catch(() => null);
+      return analyzeToken(mint, { settings, onchain: bundles?.facts(mint) || null, ctx: { now: t, regime: market(), hot: hotAll, weights: outcomes.weights() } });
+    };
+    let row = null;
+    if (isMint(address)) row = await judge(address).catch(() => null);
+    if (!row) {
+      const same = (x) => String(x || '').toLowerCase() === address.toLowerCase();
+      const pair = (await searchPairs(address).catch(() => [])).find((p) => same(p.pairAddress) || same(p.baseToken?.address));
+      if (pair && pair.baseToken.address !== address) row = await judge(pair.baseToken.address).catch(() => null);
     }
-    if (picks.compare.length) out.push('', `ليش الأولى أفضل: ${picks.compare.slice(0, 2).join('؛ ')}`);
-    out.push('', 'الرافعة: ✓ آمنة · ⚠ ضيّقة · ✗ بتتصفّى قبل الوقف', DISCLAIMER);
-    return out.join('\n');
-  }
-
-  function paperText() {
-    const pp = perpPaper();
-    const sp = spotPaper().stats;
-    const pct = (x) => (Number.isFinite(x) ? `${Math.round(x)}%` : '—');
-    return [
-      '📒 الصفقات الوهمية على السيرفر:',
-      `الرافعة: ${pp.stats.n} صفقة مسكّرة، ربح ${pct(pp.stats.winRate)}، المجموع ${f.r(pp.stats.totalR || 0)}`,
-      `الإطلاقات: ${sp.byKind.launch.n} مسكّرة، ربح ${pct(sp.byKind.launch.winRate)}، وصل 2x ${sp.byKind.launch.hit2x}، متوسط ${f.pct(sp.byKind.launch.avgPct || 0)}`,
-      `الميمز: ${sp.byKind.meme.n} مسكّرة، ربح ${pct(sp.byKind.meme.winRate)}، متوسط ${f.pct(sp.byKind.meme.avgPct || 0)}`,
-      `مفتوحة هلق: ${pp.open.length} رافعة و${sp.open} سبوت`,
-      DISCLAIMER,
-    ].join('\n');
-  }
-
-  function trendsText() {
-    const list = hot.filter((h) => !h.crypto).slice(0, 8);
-    if (!list.length) return 'ما في ترند عالمي قوي هلق (أو لسا عم نقرأ الأخبار).';
-    const out = ['🌍 الترندات العالمية هلق:'];
-    for (const h of list) {
-      const n = N.countLaunches(h, recent, now());
-      out.push(`• «${h.term}» — ${h.sources.map((s) => N.SRC_AR[s] || s).join('، ')} — ${n ? `${n} عملة انطلقت عليه آخر 6 ساعات` : 'لسا ما في عملة عليه'}`);
+    if (row) {
+      const p = { kind: 'meme', title: row.symbol, ...row.judge, odds: outcomes.oddsFor('meme', row.judge.score) };
+      return say.coinText(p, { mint: row.mint, name: `${row.name} (${row.symbol})`, price: row.priceUsd, mcap: row.mcap, market: market() });
     }
-    if (!N.warm(trends)) out.push('', 'السيرفر لسا عم يتعلّم المستوى العادي للأخبار (أول ساعتين).');
-    out.push(DISCLAIMER);
-    return out.join('\n');
+    // Too new for a price feed: what the launch radar heard.
+    const l = radar?.list('all').find((x) => x.mint === address);
+    const p = l && launchPick(l, t, launchCtx());
+    if (p) return say.coinText(p, { mint: l.mint, name: `${l.name} (${l.symbol})`, price: l.market?.priceUsd, mcap: l.market?.mcapUsd, market: market() });
+    if (l) return `🔎 ${say.defang(l.name || l.symbol)}\nالرادار شافها ${f.ago(l.createdAt, t)}، ودرجته إلها ${l.score}/100. لسا ما إلها بيانات كافية لنحكم عليها، والأسلم تستنى.\n${say.DISCLAIMER}`;
+    return 'ما لقيت هالعملة على سولانا: ولا إلها زوج تداول ولا الرادار شافها. تأكد من العنوان.';
   }
 
-  function statusText() {
-    const h = health();
-    const s = learner.summary();
-    const feedsOk = Object.values(feedStatus).filter((x) => x.fails === 0 && x.at).length;
-    return [
-      '🖥 حالة السيرفر:',
-      `شغّال من ${h.upMin} دقيقة${version ? ` (نسخة ${version.slice(0, 7)})` : ''}`,
-      h.radar ? `الرادار: ${h.radar.state}، ${h.radar.hour} إطلاق بآخر ساعة` : 'الرادار: مطفي',
-      `آخر مسح: ${h.lastScanAt ? f.ago(h.lastScanAt) : 'لسا'}`,
-      `مصادر الأخبار الشغّالة: ${feedsOk} من ${feeds.length}`,
-      `التعلّم الذاتي: ${s.labelled} إطلاق مصنّف (${s.graduated} تخرّجت)، ${s.ready ? 'شغّال' : `بيشتغل بعد ${s.needN} إطلاق`}`,
-      persistent ? 'الذاكرة محفوظة على قرص ثابت ✓' : '⚠️ ما في قرص ثابت: التعلّم بيضيع مع كل نشر جديد',
-    ].join('\n');
-  }
+  const feedsUp = () => ({ feedsOk: Object.values(feedStatus).filter((x) => x.fails === 0 && x.at).length, feeds: feeds.length, upMin: Math.round((now() - startedAt) / MIN) });
+  const replies = {
+    top: () => say.topText(snapshot()),
+    early: () => say.earlyText(snapshot()),
+    trends: () => say.trendsText(snapshot()),
+    market: () => say.marketText(snapshot()),
+    paper: () => say.paperText(snapshot()),
+    learn: () => say.learnText(snapshot()),
+    status: () => say.statusText(snapshot(), feedsUp()),
+    coin,
+  };
 
   return {
     onLaunch,
@@ -666,10 +641,7 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
     newsTick,
     snapshot,
     health,
-    topText,
-    paperText,
-    trendsText,
-    statusText,
+    replies,
     learner,
     save() {
       save('learn.json', learner.toJSON());

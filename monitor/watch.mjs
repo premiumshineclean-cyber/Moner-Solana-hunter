@@ -112,7 +112,7 @@ export function digestDue(state, now = Date.now(), hourUtc = 6) {
   return new Date(now).getUTCHours() >= hourUtc && !state.seen?.[digestKey(now)];
 }
 
-export function digestMessage({ perps, state, now = Date.now(), url = '' }) {
+export function digestMessage({ perps, state, now = Date.now(), url = '', extra = [] }) {
   const results = perps?.results || [];
   const btc = results.find((r) => r.coin === 'BTC');
   const valid = results
@@ -127,6 +127,7 @@ export function digestMessage({ perps, state, now = Date.now(), url = '' }) {
     btc ? `BTC ${f.price(btc.price)} (24 ساعة ${f.pct(btc.change24h)}) — الاتجاه اليومي ${f.TREND_AR[btc.trend?.high] ?? '—'}` : '',
     `إشارات صالحة الآن: ${valid.length}${top.length ? ` — ${top.join('، ')}` : ''}`,
     `نتائج إشاراتي آخر 7 أيام: ${record}${s.notFilled ? ` | ما تنفّذت: ${s.notFilled}` : ''} | مفتوحة الآن: ${open}`,
+    ...extra,
     url,
     DISCLAIMER,
   );

@@ -22,11 +22,11 @@
 //   DATA_DIR          where learning and paper trades are kept (default: the
 //                     Railway volume, else .monitor-state next to the code)
 //   STATE_FILE        default <data>/state.json
-//   TELEGRAM_COMMANDS off: alerts only, no /top /paper /trends /status
+//   TELEGRAM_COMMANDS off: alerts only, no buttons or commands
 import { join, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { main as scanOnce, deliver, appUrl, loadConfig } from './scan.mjs';
+import { main as scanOnce, deliver, appUrl, loadConfig, telegramPolling } from './scan.mjs';
 import { createRadar } from '../docs/js/engines/radarLive.js';
 import { isAddress, shortAddr } from '../docs/js/engines/radar.js';
 import { setSocketFactory } from '../docs/js/data/pumpportal.js';
@@ -36,6 +36,8 @@ import { createHunter, hunterLine } from './hunter.mjs';
 import { createBundleBook } from './bundles.mjs';
 import { createApi } from './api.mjs';
 import { createCommandBot } from './telegram.mjs';
+import { telegramToken } from './telegramApi.mjs';
+import { defang } from './botText.mjs';
 
 const SEND_GAP_MS = 1100;
 const TICK_MS = 60_000;
@@ -99,18 +101,25 @@ export function radarSettings(env = process.env, config = {}) {
   };
 }
 
-// A token's name or description can hold a domain, and Telegram turns a bare
-// domain into a link. Breaking its dot keeps only the app's own links clickable.
-const defang = (s) => String(s || '').replace(/([a-z0-9-])\.([a-z]{2,})/gi, '$1․$2');
-
+// An alert as text. One about a coin says where to look at it; one about a
+// story with no coin yet opens the trends page.
 export function radarMessage(a, url) {
   return [
     defang(a.title),
     defang(a.body),
-    url ? `${url}#/launch/${a.mint}` : `https://dexscreener.com/solana/${a.mint}`,
-    `العنوان: ${a.mint}`,
+    a.mint ? (url ? `${url}#/launch/${a.mint}` : `https://dexscreener.com/solana/${a.mint}`) : (url ? `${url}#/${a.path || ''}` : ''),
+    a.mint ? `العنوان: ${a.mint}` : '',
     'ليست نصيحة مالية.',
   ].filter(Boolean).join('\n');
+}
+
+// The buttons under it: a full check right in the chat, when the bot is there to
+// answer, and the chart.
+export function alertButtons(a, { polling = false } = {}) {
+  if (!a.mint) return null;
+  const row = [{ text: '📈 الشارت', url: `https://dexscreener.com/solana/${a.mint}` }];
+  if (polling) row.unshift({ text: '🔎 فحص كامل', callback_data: `coin:${a.mint}` });
+  return { inline_keyboard: [row] };
 }
 
 // One message at a time, about a second apart: Telegram's limit per chat.
@@ -121,8 +130,8 @@ export function sender({ dry, url, chatState, send = deliver, gapMs = SEND_GAP_M
       const text = radarMessage(a, url);
       chain = chain.then(async () => {
         if (dry) { console.log(`--- radar\n${text}`); return; }
-        if (!process.env.TELEGRAM_BOT_TOKEN && !process.env.NTFY_TOPIC) { console.log(`radar (not sent): ${a.title}`); return; }
-        try { await send(text, chatState); } catch (e) { console.warn('radar send failed:', e.message); }
+        if (!telegramToken() && !process.env.NTFY_TOPIC) { console.log(`radar (not sent): ${a.title}`); return; }
+        try { await send(text, chatState, { markup: alertButtons(a, { polling: telegramPolling() }) }); } catch (e) { console.warn('radar send failed:', e.message); }
         await new Promise((r) => setTimeout(r, gapMs));
       });
       return chain;
@@ -164,7 +173,11 @@ async function run(argv) {
     console.warn('No WebSocket in this Node version (needs 22+): radar off, scans only.');
   }
   const bundles = createBundleBook({ file: store ? join(store, 'bundles.json') : null, rpcUrl: settings.rpcUrl });
-  hunter = createHunter({ radar, dir: store, persistent: Boolean(store) && persistent, send: (a) => send.push(a), settings, version: versionOf(), bundles });
+  let bot = null;
+  const token = telegramToken();
+  // What the app shows about the bot: never its name or who owns it.
+  const telegram = () => (!token ? 'none' : dry ? 'dry' : !bot ? 'alerts' : bot.state);
+  hunter = createHunter({ radar, dir: store, persistent: Boolean(store) && persistent, send: (a) => send.push(a), settings, version: versionOf(), bundles, telegram });
   console.log(store ? `data: ${dir}${persistent ? '' : ' (temporary: attach a volume to keep learning across deploys)'}` : 'data: not kept (dry run)');
 
   // Trends first, so launches arriving at once can already match them.
@@ -175,10 +188,8 @@ async function run(argv) {
   }
 
   const api = createApi({ snapshot: () => hunter.snapshot(), health: () => hunter.health() });
-  const token = process.env.TELEGRAM_BOT_TOKEN;
-  const bot = token && !dry && process.env.TELEGRAM_COMMANDS !== 'off'
-    ? createCommandBot({ token, dir: store, handlers: { top: () => hunter.topText(), paper: () => hunter.paperText(), trends: () => hunter.trendsText(), status: () => hunter.statusText() } })
-    : null;
+  const say = hunter.replies;
+  if (token && !dry && process.env.TELEGRAM_COMMANDS !== 'off') bot = createCommandBot({ token, dir: store, handlers: say });
   const timers = [];
 
   const stop = () => {
@@ -201,8 +212,9 @@ async function run(argv) {
       for (const l of radar.list('all').slice(0, 8)) console.log(`  ${String(l.score).padStart(3)} ${l.verdict.padEnd(9)} ${l.symbol || shortAddr(l.mint)}${l.trend ? ` (trend «${l.trend.term}» +${l.trend.boost})` : ''}`);
     }
     console.log(hunterLine(hunter.snapshot()));
-    console.log(`--- /top\n${hunter.topText()}`);
-    console.log(`--- /trends\n${hunter.trendsText()}`);
+    for (const cmd of ['top', 'early', 'trends', 'market', 'paper', 'learn', 'status']) console.log(`--- /${cmd}\n${say[cmd]()}`);
+    const some = hunter.snapshot().memes[0];
+    if (some) console.log(`--- a pasted address\n${await say.coin(some.mint)}`);
     await new Promise((r) => api.listen(0, '127.0.0.1', r));
     const res = await fetch(`http://127.0.0.1:${api.address().port}/api/v1/snapshot`, { headers: { 'Accept-Encoding': 'gzip' } });
     const snap = await res.json();
@@ -217,10 +229,8 @@ async function run(argv) {
   process.on('SIGINT', stop);
   const port = Number(process.env.PORT) || 8080;
   api.listen(port, () => console.log(`api on :${port} (GET /health, /api/v1/snapshot)`));
-  if (bot) {
-    bot.start();
-    console.log(`telegram commands on${bot.owner ? '' : ': send your bot any message to link it'}`);
-  }
+  if (bot) bot.start();
+  else if (!token) console.warn('telegram: no token, so no bot and no alerts. Add TELEGRAM_BOT_TOKEN (from @BotFather) to this service\'s variables, deploy, then send the bot any message.');
   timers.push(setInterval(() => { hunter.tick().catch((e) => console.warn('hunter tick failed:', e.message)); }, TICK_MS));
   timers.push(setInterval(() => { hunter.newsTick().catch((e) => console.warn('trends failed:', e.message)); }, NEWS_MS));
   setTimeout(() => { hunter.newsTick().catch((e) => console.warn('trends failed:', e.message)); }, 5000);

@@ -34,6 +34,8 @@ import { strategyById, tfLabel } from '../docs/js/ta/strategies.js';
 import * as f from '../docs/js/ui/format.js';
 import { crowdFit, btcAgainst } from '../docs/js/engines/context.js';
 import { dataDir, readJson, writeJson } from './store.mjs';
+import { telegramToken, callTelegram, sendText } from './telegramApi.mjs';
+import { defang } from './botText.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const QUALITY_RANK = { weak: 0, medium: 1, strong: 2 };
@@ -92,7 +94,7 @@ export function perpMessage(r, url, judge = null) {
 export function memeMessage(r, url) {
   const p = r.plan;
   return [
-    `🎯 ميم في منطقة دخول: ${r.symbol}`,
+    `🎯 ميم في منطقة دخول: ${defang(r.symbol)}`,
     judgeLine(r.judge),
     `الفحص: ${r.screen.ar.verdict}`,
     `القيمة السوقية ${f.usd(r.mcap)} | ساعة ${f.pct(r.chg.h1, 0)}`,
@@ -154,32 +156,34 @@ export function setTelegramOwner(owner, polling = tg.polling) {
 // first private chat that messaged the bot, remembered in the state so a
 // stranger who finds the bot later cannot take the alerts over.
 async function telegramChatId(token, state) {
-  if (process.env.TELEGRAM_CHAT_ID) return process.env.TELEGRAM_CHAT_ID;
+  if (process.env.TELEGRAM_CHAT_ID) return process.env.TELEGRAM_CHAT_ID.trim();
   if (state.telegramChatId) return state.telegramChatId;
   if (tg.owner) {
     state.telegramChatId = tg.owner;
     return tg.owner;
   }
   if (tg.polling) return null;
-  const res = await fetch(`https://api.telegram.org/bot${token}/getUpdates`).then((x) => x.json()).catch(() => ({}));
+  const res = await callTelegram(token, 'getUpdates').then((x) => x.data).catch(() => ({}));
   const chat = (res.result || []).map((u) => (u.message || u.edited_message)?.chat).find((c) => c?.type === 'private');
   if (!chat) return null;
   state.telegramChatId = String(chat.id);
   return state.telegramChatId;
 }
 
-export async function deliver(text, state) {
+// Whether a button under a message would be answered: the bot is reading, and
+// its owner is a person, not a group.
+export const telegramPolling = () => tg.polling && Number(tg.owner) > 0;
+
+// `markup` is Telegram's own shape for the buttons under a message.
+export async function deliver(text, state, { markup = null } = {}) {
   let ok = false;
-  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const token = telegramToken();
   if (token) {
     const chat = await telegramChatId(token, state);
     if (!chat) console.warn('Telegram: no chat yet. Open your bot in Telegram and send it any message.');
     else {
-      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
-      }).catch(() => null);
-      if (res?.ok) ok = true; else console.warn('Telegram send failed', res?.status);
+      const res = await sendText(token, chat, text, { markup }).catch((e) => ({ ok: false, status: 0, why: e.name }));
+      if (res.ok) ok = true; else console.warn('Telegram send failed', res.status, res.why);
     }
   }
   if (process.env.NTFY_TOPIC) {
@@ -263,7 +267,7 @@ export async function main(argv, hooks = {}) {
   items.push(...collectMessages({ perps, memes, config, state, url, now, judgeOf }));
   items.push(...collectOutcomes(state, url));
   if (perps && (fixtures || digestDue(state, now, config.digestHourUtc))) {
-    items.push({ key: digestKey(now), text: digestMessage({ perps, state, now, url }) });
+    items.push({ key: digestKey(now), text: digestMessage({ perps, state, now, url, extra: hooks.digest?.() || [] }) });
   }
   console.log(`${items.length} new message(s)`);
 
@@ -271,8 +275,8 @@ export async function main(argv, hooks = {}) {
   const keysOf = (it) => [it.key, ...(it.extraKeys || [])];
   if (dry) {
     for (const it of items) console.log(`---\n${it.text}`);
-  } else if (!process.env.TELEGRAM_BOT_TOKEN && !process.env.NTFY_TOPIC) {
-    console.warn('No TELEGRAM_BOT_TOKEN or NTFY_TOPIC set: nothing sent.');
+  } else if (!telegramToken() && !process.env.NTFY_TOPIC) {
+    if (items.length) console.warn('No TELEGRAM_BOT_TOKEN or NTFY_TOPIC set: nothing sent.');
     for (const it of items) delivered.push(...keysOf(it));
   } else {
     for (const [k, it] of items.slice(0, MAX_PER_RUN).entries()) {

@@ -200,7 +200,7 @@ test('the hunter flags the first launches on a hot world trend once its baseline
   assert.match(sent[0].body, /لسا ما انفحصت/);
   await h.tick();
   assert.equal(h.snapshot().trends.prelaunch.find((p) => p.term === 'glorbo').launches, 5);
-  assert.match(h.trendsText(), /5 عملة انطلقت عليه/);
+  assert.match(h.replies.trends(), /5 عملات انطلقت عليه/);
 });
 
 test('a trend still learning its baseline tags launches but sends nothing', async () => {
@@ -246,7 +246,7 @@ test('a failing feed rests longer each time and the others keep going', async ()
   assert.equal(f.bad.error, 'HTTP 403');
   assert.equal(f.bad.pausedUntil, t + 20 * MIN, 'then 20');
   assert.equal(f.good.items, 1);
-  assert.match(h.statusText(), /مصادر الأخبار الشغّالة: 1 من 2/);
+  assert.match(h.replies.status(), /مصادر الأخبار الشغّالة: 1 من 2/);
 });
 
 test('a paper trade whose signal was never sent settles without a message', () => {

@@ -1,62 +1,90 @@
-// The watcher's Telegram commands: /top, /paper, /trends, /status, /help. Only
-// the owner gets answers: TELEGRAM_CHAT_ID when set, otherwise the first
-// private chat that writes to the bot, remembered on the server's disk. Anyone
-// else is ignored without a reply. It reads messages by long polling; Telegram
-// lets one program read a bot, so if another one does (error 409) the
-// commands stop and alerts keep going out.
+// The watcher's Telegram bot: buttons and commands for what the server knows,
+// and a full check of any coin whose address is pasted. Only the owner gets
+// answers: TELEGRAM_CHAT_ID when set, otherwise the first private chat that
+// writes to the bot, remembered on the server's disk. Anyone else is ignored
+// without a reply. It reads messages by long polling, which Telegram allows to
+// one program per bot: when another one holds it (error 409) this one waits and
+// tries again, since a new deploy overlaps the old one for a while, then gives
+// the commands up. Alerts keep going out. It never trades.
 import { join } from 'node:path';
+import { isMint } from '../docs/js/data/solana.js';
 import { readJson, writeJson } from './store.mjs';
 import { setTelegramOwner } from './scan.mjs';
+import { callTelegram, sendText, tokenLooksRight } from './telegramApi.mjs';
+
+const MENU = [
+  { cmd: 'top', button: '🎯 أقوى الصفقات', description: 'أقوى 3 صفقات هلق وليش، مع جدول الرافعة' },
+  { cmd: 'early', button: '🌅 إشارات مبكرة', description: 'مواضيع عم تسخن وما إلها عملة لسا' },
+  { cmd: 'trends', button: '🌍 الترندات', description: 'الترندات العالمية والعملات اللي انطلقت عليها' },
+  { cmd: 'market', button: '📊 السوق', description: 'حالة سولانا والسوق العام' },
+  { cmd: 'paper', button: '📒 الصفقات الوهمية', description: 'نتيجة الصفقات الوهمية على السيرفر' },
+  { cmd: 'learn', button: '🧠 شو تعلّم', description: 'شو طلع من كل درجة، والأوزان اللي تغيّرت' },
+  { cmd: 'status', button: '🖥 حالة السيرفر', description: 'السيرفر والمصادر والذاكرة' },
+];
 
 export const HELP = [
   'أوامر صياد مونير:',
-  '/top — أقوى 3 صفقات هلق وليش، مع جدول الرافعة',
-  '/paper — نتيجة الصفقات الوهمية على السيرفر',
-  '/trends — الترندات العالمية والعملات اللي انطلقت عليها',
-  '/status — حالة السيرفر والتعلّم الذاتي',
+  ...MENU.map((m) => `/${m.cmd} — ${m.description}`),
+  '',
+  '🔎 لفحص أي عملة: ابعت عنوان عقدها، أو رابطها من DexScreener أو pump.fun.',
+  '',
   'البوت ما بينفّذ ولا صفقة، ومعلوماته تعليمية وليست نصيحة مالية.',
 ].join('\n');
 
-const COMMANDS = [
-  { command: 'top', description: 'أقوى الصفقات هلق وليش' },
-  { command: 'paper', description: 'نتيجة الصفقات الوهمية' },
-  { command: 'trends', description: 'الترندات العالمية' },
-  { command: 'status', description: 'حالة السيرفر' },
-  { command: 'help', description: 'الأوامر' },
-];
+const COMMANDS = [...MENU.map((m) => ({ command: m.cmd, description: m.description })), { command: 'help', description: 'الأوامر' }];
 
+export const KEYBOARD = {
+  keyboard: MENU.reduce((rows, m, i) => { if (i % 2) rows[rows.length - 1].push({ text: m.button }); else rows.push([{ text: m.button }]); return rows; }, []),
+  resize_keyboard: true,
+  is_persistent: true,
+};
+
+// A coin's address in a message: alone, in a sentence, or inside a link.
+export function addressIn(text) {
+  const s = String(text || '');
+  const link = s.match(/(?:dexscreener\.com\/solana|pump\.fun(?:\/coin)?|birdeye\.so\/(?:solana\/)?token|solscan\.io\/token|jup\.ag\/tokens)\/([A-Za-z0-9]{32,44})/i);
+  if (link) return link[1];
+  return (s.match(/[1-9A-HJ-NP-Za-km-z]{32,44}/g) || []).find(isMint) || '';
+}
+
+// The answer to a message, now or as a promise.
 export function commandReply(text, handlers) {
-  const cmd = String(text || '').trim().split(/\s+/)[0].split('@')[0].toLowerCase();
-  if (cmd === '/top') return handlers.top();
-  if (cmd === '/paper') return handlers.paper();
-  if (cmd === '/trends') return handlers.trends();
-  if (cmd === '/status') return handlers.status();
+  const s = String(text || '').trim();
+  const cmd = s.startsWith('/') ? s.slice(1).split(/[\s@]/)[0].toLowerCase() : MENU.find((m) => m.button === s)?.cmd;
+  const address = addressIn(s);
+  if (address && handlers.coin && (!cmd || cmd === 'coin')) return handlers.coin(address);
+  if (MENU.some((m) => m.cmd === cmd) && handlers[cmd]) return handlers[cmd]();
   return HELP;
 }
 
-export function createCommandBot({ token, dir = null, handlers, env = process.env, fetchImpl = (...a) => globalThis.fetch(...a), log = console, pollTimeoutS = 25 } = {}) {
+export function createCommandBot({
+  token, dir = null, handlers, env = process.env, fetchImpl = (...a) => globalThis.fetch(...a), log = console, pollTimeoutS = 25, conflictTries = 6, conflictWaitMs = 10_000,
+} = {}) {
   const file = dir ? join(dir, 'telegram.json') : null;
   const st = (file && readJson(file, null)) || { owner: null, offset: 0 };
-  if (env.TELEGRAM_CHAT_ID) st.owner = String(env.TELEGRAM_CHAT_ID);
+  if (env.TELEGRAM_CHAT_ID) st.owner = String(env.TELEGRAM_CHAT_ID).trim();
   let stopped = false;
-  let ctrl = null;
+  let trouble = ''; // 'refused' | 'busy'
+  let wake = null;
+  const ctrl = new AbortController();
   const save = () => { if (file) try { writeJson(file, st); } catch { /* next time */ } };
+  const pause = (ms) => (stopped ? Promise.resolve() : new Promise((r) => {
+    const timer = setTimeout(r, ms);
+    wake = () => { clearTimeout(timer); r(); };
+  }));
 
-  async function api(method, body, timeoutMs = 15000) {
-    ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const api = (method, body, timeoutMs) => callTelegram(token, method, body, { timeoutMs, signal: ctrl.signal, fetchImpl });
+  const reply = (chat, text, markup = null) => sendText(token, chat, text, { markup, signal: ctrl.signal, fetchImpl }).catch(() => null);
+
+  async function answer(chat, ask) {
+    let text;
     try {
-      const res = await fetchImpl(`https://api.telegram.org/bot${token}/${method}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctrl.signal,
-      });
-      const data = await res.json().catch(() => ({}));
-      return { status: res.status, data };
-    } finally {
-      clearTimeout(timer);
-    }
+      const got = commandReply(ask, handlers);
+      if (typeof got?.then === 'function') api('sendChatAction', { chat_id: chat, action: 'typing' }).catch(() => null);
+      text = await got;
+    } catch (e) { text = `ما قدرت أجاوب: ${e.message}`; }
+    await reply(chat, text, text === HELP ? KEYBOARD : null);
   }
-
-  const reply = (chat, text) => api('sendMessage', { chat_id: chat, text, disable_web_page_preview: true }).catch(() => null);
 
   async function handle(msg) {
     if (!msg?.chat || msg.chat.type !== 'private' || typeof msg.text !== 'string') return;
@@ -65,41 +93,60 @@ export function createCommandBot({ token, dir = null, handlers, env = process.en
       st.owner = chat;
       setTelegramOwner(chat, true);
       save();
-      await reply(chat, `تم ربط البوت بحسابك ✅ من هلق التنبيهات بتوصلك هون.\n\n${HELP}`);
+      await reply(chat, `تم ربط البوت بحسابك ✅ من هلق التنبيهات بتوصلك هون.\n\n${HELP}`, KEYBOARD);
       return;
     }
-    if (chat !== st.owner) return;
-    let text;
-    try { text = commandReply(msg.text, handlers); } catch (e) { text = `صار خطأ: ${e.message}`; }
-    await reply(chat, text.slice(0, 4000));
+    if (chat === st.owner) await answer(chat, msg.text);
   }
+
+  // The buttons under an alert.
+  async function press(q) {
+    if (!q?.id) return;
+    const chat = String(q.message?.chat?.id ?? '');
+    if (!st.owner || chat !== st.owner || String(q.from?.id) !== st.owner) return;
+    api('answerCallbackQuery', { callback_query_id: q.id }).catch(() => null);
+    const mint = String(q.data || '').match(/^coin:([1-9A-HJ-NP-Za-km-z]{32,44})$/)?.[1];
+    if (mint) await answer(chat, mint);
+  }
+
+  const off = (why, text) => {
+    trouble = why;
+    log.warn(text);
+    setTelegramOwner(st.owner, false);
+  };
 
   async function loop() {
     let wait = 1000;
+    let conflicts = 0;
     while (!stopped) {
       let r;
       try {
-        r = await api('getUpdates', { offset: st.offset, timeout: pollTimeoutS, allowed_updates: ['message'] }, (pollTimeoutS + 10) * 1000);
+        r = await api('getUpdates', { offset: st.offset, timeout: pollTimeoutS, allowed_updates: ['message', 'callback_query'] }, (pollTimeoutS + 10) * 1000);
       } catch {
         if (stopped) return;
-        await new Promise((x) => setTimeout(x, wait));
+        await pause(wait);
         wait = Math.min(wait * 2, 60_000);
         continue;
       }
+      if (stopped) return;
       if (r.status === 409) {
-        log.warn('Telegram: another program reads this bot (409). Commands are off; alerts still go out. Give the watcher a bot of its own.');
-        setTelegramOwner(st.owner, false);
-        return;
+        conflicts += 1;
+        if (/webhook/i.test(r.data?.description || '')) return off('busy', 'Telegram: this bot is set to send its messages to a web address of another program (409). Commands are off; alerts still go out. Give the watcher a bot of its own.');
+        if (conflicts >= conflictTries) return off('busy', 'Telegram: another program reads this bot (409). Commands are off; alerts still go out. Give the watcher a bot of its own.');
+        await pause(conflictWaitMs);
+        continue;
       }
-      if (r.status === 401 || r.status === 404) {
-        log.warn('Telegram: the bot token was refused. Commands are off.');
-        setTelegramOwner(st.owner, false);
-        return;
+      if (r.status === 401 || r.status === 404) return off('refused', 'Telegram: the bot token was refused. Commands are off. Copy it again from @BotFather.');
+      if (r.status !== 200) {
+        await pause(wait);
+        wait = Math.min(wait * 2, 60_000);
+        continue;
       }
       wait = 1000;
+      conflicts = 0;
       for (const u of r.data?.result || []) {
         st.offset = Math.max(st.offset, u.update_id + 1);
-        try { await handle(u.message); } catch (e) { log.warn(`Telegram command failed: ${e.message}`); }
+        try { await (u.callback_query ? press(u.callback_query) : handle(u.message)); } catch (e) { log.warn(`Telegram command failed: ${e.message}`); }
       }
       if (r.data?.result?.length) save();
     }
@@ -107,16 +154,20 @@ export function createCommandBot({ token, dir = null, handlers, env = process.en
 
   return {
     start() {
+      if (!tokenLooksRight(token)) log.warn('Telegram: the token does not look like one from @BotFather (numbers, a colon, then about 35 characters).');
       setTelegramOwner(st.owner, true);
+      api('getMe').then((r) => { if (r.data?.result?.username) log.log?.(`telegram: @${r.data.result.username}${st.owner ? ', linked' : ', waiting: send it any message to link it'}`); }).catch(() => null);
       api('setMyCommands', { commands: COMMANDS }).catch(() => null);
       loop().catch((e) => log.warn(`Telegram loop stopped: ${e.message}`));
     },
     stop() {
       stopped = true;
-      try { ctrl?.abort(); } catch { /* already done */ }
+      ctrl.abort();
+      wake?.();
       setTelegramOwner(st.owner, false);
     },
     get owner() { return st.owner; },
+    get state() { return trouble || (st.owner ? 'on' : 'waiting'); },
     handle,
   };
 }

@@ -3,7 +3,7 @@
 // trade gets: how complete the data is, ceilings nothing else can make up for,
 // one plain recommendation, the explosive potential and the levels.
 import { fact, confidenceOf, confidenceCap } from './quality.js';
-import { tally, verdictOf, sides, finishExplosive, RISK_AR } from './score.js';
+import { MEME_FACTORS, tally, verdictOf, sides, finishExplosive, RISK_AR } from './score.js';
 import { checklist, devBuyPct, bondingProgress } from './radar.js';
 import { traceShape, traceLevels } from './launchTrace.js';
 import { crowdFit } from './context.js';
@@ -11,6 +11,14 @@ import { crowdFit } from './context.js';
 const MIN = 60_000;
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 const p0 = (x) => `${Math.round(x)}%`;
+
+// What each factor is called where the learned weights are shown.
+const NAMES = {
+  meme: Object.fromEntries(Object.entries(MEME_FACTORS).map(([k, v]) => [k, v.ar])),
+  launch: { radar: 'تقييم الرادار', check: 'بنود الفحص', fresh: 'عمر الإطلاق', warn: 'تحذيرات الرادار', trace: 'أول الدقايق', market: 'السوق العام' },
+  perp: { quality: 'قوة الاستراتيجية', oos: 'نتيجة آخر فترة', sample: 'حجم السجل', rr: 'العائد للمخاطرة', trend: 'الاتجاه الأكبر', crowd: 'التمويل', cluster: 'تكرار نفس الرهان', late: 'التأخر عن الإشارة', paper: 'السجل الوهمي', market: 'السوق العام' },
+};
+export const factorAr = (kind, key) => NAMES[kind]?.[key] || key;
 
 // --- launches --------------------------------------------------------------------
 
