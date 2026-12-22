@@ -15,7 +15,11 @@ const STABLE = new Set([
   'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
   'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB',
 ]);
-const TX_OPTS = { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' };
+// The newest transaction format this reads (v1, on mainnet since September 2026).
+// It is a ceiling: older ones still come, but a node refuses (-32015) to give a
+// newer one to a caller that does not say it takes it.
+const TX_VERSION = 1;
+const TX_OPTS = { encoding: 'jsonParsed', maxSupportedTransactionVersion: TX_VERSION, commitment: 'confirmed' };
 
 const RPC_HELP = 'حط رابط RPC خاص (مثلاً من Helius) من المزيد ← الإعدادات ← مفاتيح اختيارية';
 
@@ -269,7 +273,7 @@ async function blockAfter(atMs, rpc, now) {
     }
     if (!(at > 0)) return { why: `no block time: ${said}` };
     if (at >= atMs + 60_000 && at <= atMs + 6 * 60_000) {
-      const block = await rpc('getBlock', [slot, { transactionDetails: 'signatures', rewards: false, maxSupportedTransactionVersion: 0, commitment: 'confirmed' }], opts).catch(() => null);
+      const block = await rpc('getBlock', [slot, { transactionDetails: 'signatures', rewards: false, maxSupportedTransactionVersion: TX_VERSION, commitment: 'confirmed' }], opts).catch(() => null);
       const all = block?.signatures || [];
       // Some nodes keep no votes, and any one of these may be a vote.
       const signatures = [...new Set([all[0], all[all.length >> 1], all[all.length - 1]])].filter(Boolean);

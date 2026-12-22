@@ -38,13 +38,15 @@ function chainOf({ launch = 30 * HOUR, trades = 14_000, pace = 368, cut = 0, ski
     const [a0, a1] = b.params;
     if (b.method === 'getSlot') return answer(b, { result: TIP });
     if (b.method === 'getBlockTime') return skipped(a0) ? answer(b, { error: { code: -32007, message: 'skipped' } }) : answer(b, { result: Math.floor((now - (TIP - a0) * pace) / 1000) });
-    if (b.method === 'getBlock') return answer(b, { result: { blockTime: 1, signatures: votes ? [`w${a0}`, `v${a0}`, `w${a0}b`] : [`v${a0}`, `w${a0}`] } });
+    if (b.method === 'getBlock' && a1.maxSupportedTransactionVersion >= 1) return answer(b, { result: { blockTime: 1, signatures: votes ? [`w${a0}`, `v${a0}`, `w${a0}b`] : [`v${a0}`, `w${a0}`] } });
     if (b.method === 'getSignaturesForAddress') {
       const v = /^v(\d+)$/.exec(a1.before || '');
       if (/^w/.test(a1.before || '')) return answer(b, { result: [] }); // a vote this node does not keep
       const from = v ? list.findIndex((s) => s.slot < Number(v[1])) : a1.before ? list.findIndex((s) => s.signature === a1.before) + 1 : 0;
       return answer(b, { result: from < 0 ? [] : list.slice(from, from + a1.limit) });
     }
+    // As mainnet answers for a v1 transaction, unless the caller says it takes them.
+    if (/^get(Transaction|Block)$/.test(b.method) && !(a1.maxSupportedTransactionVersion >= 1)) return answer(b, { error: { code: -32015, message: 'Transaction version (1) is not supported by the requesting client.' } });
     if (b.method === 'getTransaction' && birth && a0 === 'good-create') return answer(b, { result: birth });
     if (b.method === 'getTransaction' && /^t\d+$/.test(a0)) return base(url, { ...init, body: JSON.stringify({ ...b, params: ['good-n1', a1] }) });
     return base(url, init);
