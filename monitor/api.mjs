@@ -1,12 +1,13 @@
 // The watcher's read-only window: GET /health and GET /api/v1/snapshot, JSON,
 // gzipped when asked. No account data and no secrets are in either; only the
-// app's own origin may read them from a browser. Nothing can be changed here.
+// app's own origin may read them from a browser. Nothing can be changed here,
+// except that a server with no Telegram bot takes one on /connect (connect.mjs).
 import { createServer } from 'node:http';
 import { gzipSync } from 'node:zlib';
 
 export const ALLOWED_ORIGINS = ['https://premiumshineclean-cyber.github.io'];
 
-export function createApi({ snapshot, health, origins = ALLOWED_ORIGINS, perMinute = 120, cacheMs = 5000, now = () => Date.now(), log = console } = {}) {
+export function createApi({ snapshot, health, connect = null, origins = ALLOWED_ORIGINS, perMinute = 120, cacheMs = 5000, now = () => Date.now(), log = console } = {}) {
   const hits = new Map();
   let cached = null;
 
@@ -41,6 +42,14 @@ export function createApi({ snapshot, health, origins = ALLOWED_ORIGINS, perMinu
     if (limited(ip, t)) {
       res.writeHead(429, { ...head, 'Retry-After': '60' });
       res.end();
+      return;
+    }
+    if (connect && (req.url || '').split('?')[0] === '/connect') {
+      connect.handle(req, res, { ...head, 'Cross-Origin-Resource-Policy': 'same-origin' }).catch((e) => {
+        log.warn(`connect: ${e.message}`);
+        if (!res.headersSent) res.writeHead(500, head);
+        res.end();
+      });
       return;
     }
     if (req.method === 'OPTIONS') {

@@ -58,10 +58,14 @@ export function commandReply(text, handlers) {
 }
 
 export function createCommandBot({
-  token, dir = null, handlers, env = process.env, fetchImpl = (...a) => globalThis.fetch(...a), log = console, pollTimeoutS = 25, conflictTries = 6, conflictWaitMs = 10_000,
+  token, dir = null, handlers, env = process.env, fetchImpl = (...a) => globalThis.fetch(...a), log = console, pollTimeoutS = 25, conflictTries = 6, conflictWaitMs = 10_000, onRefused = () => {},
 } = {}) {
   const file = dir ? join(dir, 'telegram.json') : null;
-  const st = (file && readJson(file, null)) || { owner: null, offset: 0 };
+  const id = token.split(':')[0];
+  const st = { owner: null, offset: 0, bot: id, ...(file && readJson(file, null)) };
+  // Each bot numbers its messages on its own: where another one stopped would
+  // make this one skip everything it is sent.
+  if (st.bot !== id) Object.assign(st, { bot: id, offset: 0 });
   if (env.TELEGRAM_CHAT_ID) st.owner = String(env.TELEGRAM_CHAT_ID).trim();
   let stopped = false;
   let trouble = ''; // 'refused' | 'busy'
@@ -136,7 +140,11 @@ export function createCommandBot({
         await pause(conflictWaitMs);
         continue;
       }
-      if (r.status === 401 || r.status === 404) return off('refused', 'Telegram: the bot token was refused. Commands are off. Copy it again from @BotFather.');
+      if (r.status === 401 || r.status === 404) {
+        off('refused', 'Telegram: the bot token was refused. Commands are off. Copy it again from @BotFather.');
+        onRefused();
+        return undefined;
+      }
       if (r.status !== 200) {
         await pause(wait);
         wait = Math.min(wait * 2, 60_000);

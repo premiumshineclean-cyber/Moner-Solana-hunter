@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import './mock-api.js';
 import { setFetch, relaxLimits } from '../docs/js/data/http.js';
-import { mulberry32 } from './helpers.mjs';
+import { mulberry32, withPrices } from './helpers.mjs';
 import { OUT, FIT, track, auc, mapWeights, learnWeights, createOutcomes, movedWeights, waitAr } from '../docs/js/engines/outcomes.js';
 import { openSpot, stepSpot, markSpot, needsMark, maxUp, maxDown, spotStats, closeSpot } from '../docs/js/engines/spotPaper.js';
 import { paperFromPlan, stepPaper, paperHorizons } from '../docs/js/engines/paper.js';
@@ -207,8 +207,10 @@ test('only a signal that suits an entry is sent when the settings say so', () =>
   assert.deepEqual(ask(false), ['AAA', 'BBB']);
 });
 
-test('the hunter watches every coin a scan judged, and buys only where the plan says to', async () => {
+test('the hunter watches every coin a scan judged, and buys only where the plan says to', async (ctx) => {
   let t = T0;
+  setFetch(withPrices({ ENTER: 1, TEST: 1, CHASE: 1, AVOID: 1 }, globalThis.createMockFetch()));
+  ctx.after(() => setFetch(globalThis.createMockFetch()));
   const dir = mkdtempSync(join(tmpdir(), 'out-'));
   const judge = (key, red = []) => ({ score: key === 'enter' ? 60 : 45, verdict: { key }, confidence: { pct: 80, level: 'high', missing: [], stale: [], conflicts: [], sources: [] }, explosive: { level: 'medium', why: [] }, points: { liquidity: 4 }, red, parts: [], limits: [] });
   const row = (mint, key, stage, level = 'passed', red) => ({ mint, symbol: mint, name: mint, priceUsd: 1, screen: { level }, plan: { stage, slPct: 30 }, judge: judge(key, red) });

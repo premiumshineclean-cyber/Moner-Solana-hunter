@@ -1,5 +1,5 @@
-// Paper trades on spot memes and launches, run by the server every minute so
-// the hunter learns which of its own picks actually paid. No money moves: a
+// Paper trades on spot memes and launches, run by the server every few seconds
+// so the hunter learns which of its own picks actually paid. No money moves: a
 // trade is opened at the price seen, sells half at 2x (the most repeated rule:
 // take your stake out), then the stop moves to the entry and trails 40% under
 // the best price; a launch that goes nowhere is closed after 24 h, a meme
@@ -92,9 +92,10 @@ export function closeSpot(t, px, at, reason) {
 }
 
 // One price check. A stop is filled at the price seen, never at the stop
-// itself: a coin that fell through it between two checks sold where it was.
+// itself: a coin that fell through it between two checks sold where it was. A
+// reading that arrives after a newer one is left out.
 export function stepSpot(t, price, at) {
-  if (!t || t.status !== 'open') return t;
+  if (!t || t.status !== 'open' || at < t.lastAt) return t;
   const maxMs = (SPOT.maxHours[t.kind] || 72) * 3600_000;
   if (!(price > 0)) {
     if (at - t.at >= maxMs) return { ...closeSpot(t, t.last, at, 'time'), stale: true };

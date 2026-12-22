@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { request } from 'node:http';
 import './mock-api.js';
-import { setFetch, relaxLimits } from '../docs/js/data/http.js';
+import { setFetch, relaxLimits, clearCache } from '../docs/js/data/http.js';
+import { withPrices } from './helpers.mjs';
 import { createApi } from '../monitor/api.mjs';
 import { createCommandBot, commandReply, HELP } from '../monitor/telegram.mjs';
 import { createHunter, hunterLine } from '../monitor/hunter.mjs';
@@ -146,20 +147,26 @@ function fakeRadar(launches) {
 
 const feed = (items) => ({ id: 'f', fn: async () => items, parse: (x) => x });
 
-test('the hunter paper-buys a clean launch, learns from it and keeps its notes', async () => {
+test('the hunter paper-buys a clean launch, learns from it and keeps its notes', async (ctx) => {
   let t = 1_800_000_000_000;
   const dir = mkdtempSync(join(tmpdir(), 'hunter-'));
   const l = cleanLaunch({ createdAt: t - 2 * MIN });
   const radar = fakeRadar([l]);
   const sent = [];
+  const prices = { [l.mint]: 0.00011 };
+  setFetch(withPrices(prices, globalThis.createMockFetch()));
+  ctx.after(() => setFetch(globalThis.createMockFetch()));
   const h = createHunter({ radar, dir, persistent: true, now: () => t, send: (a) => sent.push(a), feeds: [], log: { warn() {} } });
   await h.tick();
   let s = h.snapshot();
   assert.equal(s.paper.spot.open.length, 1);
   assert.equal(s.paper.spot.open[0].kind, 'launch');
+  assert.equal(s.paper.spot.open[0].entry, 0.00011, 'at the price of the moment, not the radar\'s last one');
   assert.equal(s.learn.pending, 1, 'registered for its label in 24 h');
   assert.equal(s.picks.list[0].kind, 'launch');
   h.onMigrate(l);
+  delete prices[l.mint];
+  clearCache();
   t += 25 * 3600_000;
   await h.tick();
   s = h.snapshot();

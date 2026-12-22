@@ -8,7 +8,7 @@
 // named after a story that is suddenly everywhere. The app and the Telegram
 // commands read its snapshot. It never trades.
 import { join } from 'node:path';
-import { isMint, pairsFor, searchPairs, trendingMetas } from '../docs/js/data/solana.js';
+import { isMint, livePairs, pairsFor, searchPairs, trendingMetas } from '../docs/js/data/solana.js';
 import { fetchJSON, fetchText, health as sourceHealth } from '../docs/js/data/http.js';
 import { createLearner, launchFeatures, LEARN } from '../docs/js/engines/launchLearn.js';
 import * as N from '../docs/js/engines/narratives.js';
@@ -60,6 +60,9 @@ export const HUNT = {
   launchMinPick: 50,   // a launch is paper-bought from this pick score
   maxOpenLaunch: 40,
   maxOpenMeme: 20,
+  entryMove: 0.15,     // a coin without an entry zone may have moved this much since it was judged
+  priceEveryMs: 5000,  // open trades are priced this often
+  priceWaitMs: 60_000, // and at least this often while the price source fails
   reopenMs: 72 * HOUR,
   keepClosed: 300,
   learnAgeMs: 30 * MIN,
@@ -263,29 +266,88 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
   // compared.
   const asTrade = (p) => ({ score: p.score, tier: p.verdict?.key === 'enter' ? 'enter' : 'test', confidence: p.confidence?.pct ?? null, explosive: p.explosive?.level ?? null });
 
-  function openTrades(t) {
+  // What the rules would buy this minute, each with the price it was judged at.
+  function toOpen(t) {
     const taken = recentlyOpened(t);
-    const openOf = (kind) => spot.trades.filter((x) => x.status === 'open' && x.kind === kind).length;
-    if (radar) {
-      for (const l of radar.list('promising')) {
-        if (openOf('launch') >= HUNT.maxOpenLaunch) break;
-        if (taken.has(l.mint)) continue;
-        const p = launchPick(l, t, launchCtx());
-        const px = l.market?.priceUsd;
-        if (!p || p.score < HUNT.launchMinPick || NO_ENTRY.has(p.stage) || !(px > 0)) continue;
-        const why = (l.flags || []).filter((x) => x.level === 'good').slice(0, 2).map((x) => x.text).join('، ');
-        const tr = openSpot({ kind: 'launch', mint: l.mint, symbol: l.symbol, name: l.name, price: px, at: t, reason: why, ...asTrade(p) });
-        if (tr) { spot.trades.push(tr); taken.add(l.mint); }
-      }
+    const room = { launch: HUNT.maxOpenLaunch, meme: HUNT.maxOpenMeme };
+    for (const x of spot.trades) if (x.status === 'open') room[x.kind] -= 1;
+    const list = [];
+    const want = (c) => { list.push(c); taken.add(c.mint); room[c.kind] -= 1; };
+    for (const l of radar?.list('promising') || []) {
+      if (room.launch <= 0) break;
+      if (taken.has(l.mint)) continue;
+      const p = launchPick(l, t, launchCtx());
+      const px = l.market?.priceUsd;
+      if (!p || p.score < HUNT.launchMinPick || NO_ENTRY.has(p.stage) || !(px > 0)) continue;
+      const why = (l.flags || []).filter((x) => x.level === 'good').slice(0, 2).map((x) => x.text).join('، ');
+      want({ kind: 'launch', mint: l.mint, symbol: l.symbol, name: l.name, price: px, reason: why, ...asTrade(p) });
     }
     for (const m of lastScan?.memes?.rows || []) {
-      if (openOf('meme') >= HUNT.maxOpenMeme) break;
+      if (room.meme <= 0) break;
       const lvl = m.screen?.level;
       const red = m.judge?.red?.length > 0;
       if (!['passed', 'caution', 'incomplete'].includes(lvl) || red || m.plan?.stage !== 'zone' || taken.has(m.mint)) continue;
-      const tr = openSpot({ kind: 'meme', mint: m.mint, symbol: m.symbol, name: m.name, price: m.priceUsd, at: t, stopPct: m.plan?.slPct, reason: m.plan?.stageText || '', ...(m.judge ? asTrade(m.judge) : { score: m.score }) });
-      if (tr) { spot.trades.push(tr); taken.add(m.mint); }
+      want({ kind: 'meme', mint: m.mint, symbol: m.symbol, name: m.name, price: m.priceUsd, zone: m.plan?.zone, stopPct: m.plan?.slPct, reason: m.plan?.stageText || '', ...(m.judge ? asTrade(m.judge) : { score: m.score }) });
     }
+    return list;
+  }
+
+  const usd = (pairs, mint) => Number(pairs.get(mint)?.priceUsd);
+
+  // A trade is opened at the price of this moment, not at the one its coin was
+  // judged at minutes ago, and only while that is still where the plan buys.
+  async function openTrades(t) {
+    const list = toOpen(t);
+    if (!list.length) return;
+    let pairs;
+    try { pairs = await livePairs(list.map((c) => c.mint)); } catch (e) { log.warn(`hunter: nothing opened, no prices: ${e.message}`); return; }
+    const at = now();
+    for (const { zone, ...c } of list) {
+      const px = usd(pairs, c.mint);
+      const lo = zone ? zone.lo : c.price * (1 - HUNT.entryMove);
+      const hi = zone ? zone.hi : c.price * (1 + HUNT.entryMove);
+      const tr = px >= lo && px <= hi ? openSpot({ ...c, price: px, at }) : null;
+      if (tr) spot.trades.push(tr);
+    }
+  }
+
+  // Open trades at prices just read. An exit is logged with how far under its
+  // stop it was filled: that is what checking more often is for.
+  function stepOpen(pairs, at) {
+    let changed = false;
+    spot.trades = spot.trades.map((x) => {
+      if (x.status !== 'open') return x;
+      const n = stepSpot(x, usd(pairs, x.mint), at);
+      if (n.status === 'closed') {
+        const under = n.exitReason === 'time' ? '' : `, ${(((n.stop - n.exitPx) / n.entry) * 100).toFixed(1)} points under its stop`;
+        log.info?.(`hunter: sold ${(n.symbol || n.mint).replace(/\s+/g, ' ')} ${n.pnlPct.toFixed(1)}% (${n.exitReason}${under})`);
+      }
+      if (n.status !== x.status || n.half !== x.half) changed = true;
+      return n;
+    });
+    return changed;
+  }
+
+  // A small coin can lose a third of its price within a minute: a stop looked at
+  // once a minute sells far under it, and the record then says nothing true
+  // about the rule. After a read that failed the next one waits, longer each
+  // time; the minute check goes on meanwhile.
+  const quick = { reads: 0, failed: 0, busy: false, wait: 0, from: 0 };
+  async function priceTick() {
+    const mints = [...new Set(spot.trades.filter((x) => x.status === 'open').map((x) => x.mint))];
+    if (!mints.length || quick.busy || now() < quick.from) return;
+    quick.busy = true;
+    let pairs = null;
+    try { pairs = await livePairs(mints); } catch { /* counted below */ } finally { quick.busy = false; }
+    if (!pairs) {
+      quick.failed += 1;
+      quick.wait = Math.min(HUNT.priceWaitMs, 2 * (quick.wait || HUNT.priceEveryMs));
+      quick.from = now() + quick.wait;
+      return;
+    }
+    quick.reads += 1;
+    quick.wait = 0;
+    if (stepOpen(pairs, now())) save('spot.json', spot);
   }
 
   // One price read for everything followed: open trades, closed ones that still
@@ -297,9 +359,9 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
     if (!mints.length) return;
     let pairs = new Map();
     try { pairs = await pairsFor(mints); } catch (e) { log.warn(`hunter: prices failed: ${e.message}`); }
-    const px = (mint) => Number(pairs.get(mint)?.priceUsd);
-    spot.trades = spot.trades.map((x) => (x.status === 'open' ? stepSpot(x, px(x.mint), t) : needsMark(x, t) ? markSpot(x, px(x.mint), t) : x));
-    outcomes.step(new Map(mints.map((m) => [m, px(m)])), t);
+    stepOpen(pairs, t);
+    spot.trades = spot.trades.map((x) => (x.status === 'closed' && needsMark(x, t) ? markSpot(x, usd(pairs, x.mint), t) : x));
+    outcomes.step(new Map(mints.map((m) => [m, usd(pairs, m)])), t);
     const closed = spot.trades.filter((x) => x.status === 'closed').sort((a, b) => a.exitAt - b.exitAt);
     if (closed.length > HUNT.keepClosed) {
       const drop = new Set(closed.slice(0, closed.length - HUNT.keepClosed).map((x) => x.id));
@@ -480,7 +542,7 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
     try {
       const t = now();
       try { teach(t); } catch (e) { log.warn(`hunter: learning failed: ${e.message}`); }
-      openTrades(t);
+      await openTrades(t);
       watchLaunches(t);
       await walkTrades(t);
       ticks += 1;
@@ -535,6 +597,7 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
       open: trades.filter((x) => x.status === 'open').sort((a, b) => b.at - a.at).slice(0, 40).map(slim),
       closed: trades.filter((x) => x.status === 'closed').sort((a, b) => b.exitAt - a.exitAt).slice(0, 60).map(slim),
       equity: spotEquity(trades),
+      watch: { everySec: HUNT.priceEveryMs / 1000, reads: quick.reads, failed: quick.failed },
     };
   }
 
@@ -646,6 +709,7 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
     scanHooks,
     outcomes,
     tick,
+    priceTick,
     newsTick,
     snapshot,
     health,
@@ -664,8 +728,9 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
 
 export function hunterLine(s) {
   const sp = s.paper.spot.stats;
+  const w = s.paper.spot.watch;
   return `hunter: ${s.picks.list.length} pick(s)${s.picks.list[0] ? `, best ${s.picks.list[0].title} ${s.picks.list[0].score}` : ''}; `
-    + `spot paper ${sp.open} open, ${sp.n} closed; learner ${s.learn.labelled} labelled (${s.learn.pending} pending, ready ${s.learn.ready}); `
+    + `spot paper ${sp.open} open, ${sp.n} closed, prices every ${w.everySec} s: ${w.reads} read, ${w.failed} failed; learner ${s.learn.labelled} labelled (${s.learn.pending} pending, ready ${s.learn.ready}); `
     + `trends ${s.trends.ticks} tick(s), ${s.trends.hot.length} hot, ${s.trends.alerts.length} alert(s); `
     + `feeds ${Object.entries(s.trends.feeds).map(([k, v]) => `${k}:${v.error ? 'x' : v.items}`).join(' ')}`;
 }

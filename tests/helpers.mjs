@@ -34,3 +34,12 @@ export function syntheticCandles(n, { seed = 7, start = Date.UTC(2026, 9, 1), st
   }
   return out;
 }
+
+// DexScreener with one price per coin; every other address goes to `rest`.
+export const withPrices = (prices, rest) => async (url, options) => {
+  const [, mints] = String(url).split('/tokens/v1/solana/');
+  if (!mints) return rest(url, options);
+  const rows = mints.split(',').filter((x) => prices[x] > 0)
+    .map((x) => ({ chainId: 'solana', baseToken: { address: x }, priceUsd: String(prices[x]), volume: { h24: 1 }, liquidity: { usd: 1 } }));
+  return new Response(JSON.stringify(rows), { status: 200 });
+};
