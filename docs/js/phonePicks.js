@@ -6,7 +6,7 @@ import { db } from './store.js';
 import { radar } from './radarRuntime.js';
 import { server, serverContext } from './data/server.js';
 import { judgeRows, sortRows } from './engines/memes.js';
-import { buildPicks, comparePicks, launchPick } from './engines/picks.js';
+import { buildPicks, comparePicks, launchPick, perpPick } from './engines/picks.js';
 
 export const KIND_AR = { perp: 'صفقة رافعة', launch: 'إطلاق جديد', meme: 'ميم كوين' };
 
@@ -39,6 +39,20 @@ export function launchAsPick(l, now = Date.now()) {
   const p = launchPick(l, now, { regime: ctx.regime, weights: ctx.weights });
   if (p) p.odds = oddsFor(p);
   return p;
+}
+
+// The score of every open signal, by market.
+export const perpScores = () => new Map((phonePicks()?.list || []).filter((p) => p.kind === 'perp').map((p) => [p.title, p]));
+
+// One market's open signal as a pick: the scan's own when it is about the same
+// signal, so the page and the hunt show one score, or judged now from the page's
+// newer reading. Null when there is no valid signal.
+export function perpAsPick(d, now = Date.now()) {
+  const same = (p) => p.id === `perp:${d.coin}` && p.side === d.signal?.side && p.strategy === d.signal?.strategy;
+  const scanned = phonePicks(now)?.list.find(same);
+  if (scanned) return scanned;
+  const ctx = scoring(now);
+  return perpPick({ ...d, crowd: d.context?.crowd || d.crowd || null }, { paperByStrategy: paperByStrategy(), settings: db.settings, now, scanAt: now, regime: ctx.regime, weights: ctx.weights });
 }
 
 // The snapshot comes from outside the app: only well-formed picks, in-app links

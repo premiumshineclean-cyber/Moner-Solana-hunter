@@ -4,7 +4,7 @@ import { setHTML, $, $$, toast } from './ui/dom.js';
 import { setRerender, currentHash } from './ui/bus.js';
 import * as f from './ui/format.js';
 import { state, subscribe, refreshAll, runPerps, runMemes, loadPositions, loadFng } from './state.js';
-import { db } from './store.js';
+import { db, setSettings } from './store.js';
 import { startMonitor } from './monitor.js';
 import * as home from './views/home.js';
 import * as hunt from './views/hunt.js';
@@ -64,12 +64,15 @@ function draw(navigated) {
   const r = match(hash);
   if (current.mod?.unmount) current.mod.unmount();
   const y = window.scrollY;
+  // A redraw builds the page again: what the user opened on it stays open.
+  const opened = navigated ? [] : $$('details[data-k][open]', main).map((d) => d.dataset.k);
   try {
     setHTML(main, r.mod.render(r.args));
   } catch (e) {
     console.error(e);
     setHTML(main, `حدث خطأ في عرض الصفحة: ${e.message}`);
   }
+  for (const d of $$('details[data-k]', main)) if (opened.includes(d.dataset.k)) d.open = true;
   current = { name: r.name, hash, mod: r.mod };
   for (const a of $$('.tabbar a')) {
     if (a.dataset.tab === r.tab) a.setAttribute('aria-current', 'page');
@@ -119,6 +122,23 @@ main.addEventListener('change', (e) => {
 });
 main.addEventListener('submit', handler('submits', 'data-submit'));
 document.getElementById('refresh-btn').addEventListener('click', () => refreshAll());
+
+// Day or night. A tap that lands on what the phone itself uses goes back to
+// following the phone, so the app keeps turning with it at sunset.
+// (A cached page from before the button can still load this file: no button then.)
+const theme = globalThis.monerTheme;
+const themeBtn = document.getElementById('theme-btn');
+if (theme && themeBtn) {
+  const label = () => themeBtn.setAttribute('aria-label', theme.resolved() === 'light' ? 'شغّل وضع الليل' : 'شغّل وضع النهار');
+  themeBtn.addEventListener('click', () => {
+    const next = theme.resolved() === 'light' ? 'dark' : 'light';
+    const phone = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    setSettings({ theme: next === phone ? 'auto' : next });
+    theme.set(db.settings.theme);
+  });
+  theme.onChange(() => { label(); draw(false); });
+  label();
+}
 
 // Status chip in the top bar.
 const live = document.getElementById('live');

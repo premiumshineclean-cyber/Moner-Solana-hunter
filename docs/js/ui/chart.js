@@ -1,20 +1,21 @@
-// Charts (TradingView lightweight-charts 4.2.3, vendored). Colors were checked
-// with the dataviz palette validator on the ticket surface #15223a: up candles
-// are hollow and down candles filled, so direction never rests on color alone;
-// every plan line carries its name on the price axis.
+// Charts (TradingView lightweight-charts 4.2.3, vendored). Colours come from the
+// stylesheet's --c-* tokens (day and night each have their own, both checked
+// with the dataviz palette validator): up candles are hollow and down candles
+// filled, so direction never rests on colour alone; every plan line carries its
+// name on the price axis.
 import { price as fmtPrice } from './format.js';
 
-const C = {
-  surface: '#15223a',
-  text: '#93a6c2',
-  grid: 'rgba(43, 61, 92, 0.45)',
-  up: '#00a888',
-  down: '#eb6263',
-  ema21: '#338ced',
-  ema50: '#d28e05',
-  entry: '#eaf0f8',
-  liq: '#9887ef',
-};
+// Read when a chart is made: a change of theme redraws the page and its charts.
+let C = {};
+function readColors() {
+  const css = getComputedStyle(document.documentElement);
+  const v = (name) => css.getPropertyValue(name).trim();
+  C = {
+    surface: v('--slip'), text: v('--muted'), grid: v('--c-grid'), axis: v('--c-axis'), up: v('--c-up'), down: v('--c-down'),
+    ema21: v('--c-fast'), ema50: v('--c-slow'), entry: v('--text'), liq: v('--c-liq'),
+  };
+}
+const wash = (hex, a) => `rgba(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ')}, ${a})`;
 
 const tickFmt = new Intl.DateTimeFormat('ar-u-nu-latn', { hour: '2-digit', minute: '2-digit', hour12: false });
 const dayFmt = new Intl.DateTimeFormat('ar-u-nu-latn', { day: 'numeric', month: 'numeric' });
@@ -23,14 +24,15 @@ const fullFmt = new Intl.DateTimeFormat('ar-u-nu-latn', { day: 'numeric', month:
 function baseChart(el, { height } = {}) {
   const LW = globalThis.LightweightCharts;
   if (!LW) throw new Error('chart library missing');
+  readColors();
   const chart = LW.createChart(el, {
     autoSize: true,
     height: height || el.clientHeight || 330,
     layout: { background: { type: 'solid', color: C.surface }, textColor: C.text, fontFamily: "'Plex Ar', system-ui, sans-serif", fontSize: 11 },
     grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
-    rightPriceScale: { borderColor: 'rgba(43, 61, 92, 0.9)' },
+    rightPriceScale: { borderColor: C.axis },
     timeScale: {
-      borderColor: 'rgba(43, 61, 92, 0.9)',
+      borderColor: C.axis,
       timeVisible: true,
       secondsVisible: false,
       tickMarkFormatter: (t, type) => (type <= 2 ? dayFmt.format(new Date(t * 1000)) : tickFmt.format(new Date(t * 1000))),
@@ -134,8 +136,8 @@ export function equityChart(el, trades) {
   const s = chart.addBaselineSeries({
     baseValue: { type: 'price', price: 0 },
     topLineColor: C.up, bottomLineColor: C.down,
-    topFillColor1: 'rgba(0, 168, 136, 0.18)', topFillColor2: 'rgba(0, 168, 136, 0.02)',
-    bottomFillColor1: 'rgba(235, 98, 99, 0.02)', bottomFillColor2: 'rgba(235, 98, 99, 0.18)',
+    topFillColor1: wash(C.up, 0.16), topFillColor2: wash(C.up, 0.02),
+    bottomFillColor1: wash(C.down, 0.02), bottomFillColor2: wash(C.down, 0.16),
     lineWidth: 2,
     priceFormat: { type: 'custom', formatter: (p) => `${p.toFixed(1)}R`, minMove: 0.01 },
   });

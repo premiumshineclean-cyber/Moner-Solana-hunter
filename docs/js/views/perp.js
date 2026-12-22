@@ -12,6 +12,8 @@ import { robustness } from '../ta/robust.js';
 import { classifyQuality } from '../ta/backtest.js';
 import { apr } from '../engines/context.js';
 import { trackPaper, isTracked } from '../paperbook.js';
+import { perpAsPick } from '../phonePicks.js';
+import { judgement, levTable, priceLine } from '../ui/judge.js';
 
 let v = { coin: null };
 let charts = [];
@@ -196,6 +198,7 @@ export function render({ coin }) {
   const strat = s ? strategyById(s.strategy) : null;
   const t = d.trend;
   const ctxN = d.ctx.n - 1;
+  const pick = s && p ? perpAsPick(d) : null;
   return html`
     <h1>${d.coin} <span class="h-sub num">حتى ${m.maxLeverage}×</span></h1>
     <div class="brief-meta">
@@ -205,6 +208,7 @@ export function render({ coin }) {
       ${m.onlyIsolated ? html`<span>هامش معزول فقط</span>` : ''}
     </div>
 
+    ${pick ? judgement(pick) : ''}
     ${s && p ? html`
       <div class="ticket">
         <div class="ticket-head">
@@ -218,6 +222,7 @@ export function render({ coin }) {
             <dt>الدخول</dt><dd><span class="num">${f.price(p.limitEntry ?? p.entry)}</span></dd><span class="delta">${p.limitEntry ? 'أمر محدد عند سعر الإشارة' : 'من السعر الحالي'}</span>
             <dt>الوقف</dt><dd><span class="num short-t">${f.price(p.stop)}</span></dd><span class="delta num">${f.pct(p.stopPct * (p.side === 'long' ? -1 : 1), 2)}</span>
           </dl>
+          ${pick ? priceLine(pick) : ''}
           <div class="targets">${p.targets.map((x, k) => html`<div><span>هدف ${k + 1}${k === 1 ? ' (الرئيسي)' : ''}</span><b class="num">${f.price(x)}</b></div>`)}</div>
           <p class="fine">عند الهدف الأول انقل الوقف لسعر الدخول. العائد بعد الرسوم حتى الهدف الرئيسي ${f.r(p.rrNet)} (الرسوم ${p.feeR.toFixed(2)}R).</p>
           <ul class="reasons">${s.reasons.map((x) => html`<li>${x}</li>`)}</ul>
@@ -238,6 +243,7 @@ export function render({ coin }) {
 
     ${p ? html`
       <h2>الرافعة والحجم</h2>
+      ${pick?.lev ? html`<div class="panel" id="lev-table">${levTable(pick.lev, pick.plan)}</div>` : ''}
       <div class="panel">
         <div class="field">
           <label for="lev">الرافعة <b class="num" id="lev-val">${f.lev(v.lev)}</b> — الآمنة حتى <span class="num">${f.lev(p.safeLeverage)}</span>، والحد في Phantom <span class="num">${m.maxLeverage}×</span></label>
@@ -318,9 +324,12 @@ function refreshSizing() {
   const out = document.getElementById('sizing-out');
   const warn = document.getElementById('lev-warn');
   const val = document.getElementById('lev-val');
+  const table = document.getElementById('lev-table');
   if (out) out.innerHTML = sizingRows(d).toString();
   if (warn) warn.innerHTML = sizingWarn(d).toString();
   if (val) val.textContent = f.lev(v.lev);
+  const pick = table && perpAsPick(d);
+  if (pick?.lev) table.innerHTML = levTable(pick.lev, pick.plan).toString();
 }
 
 export const inputs = {

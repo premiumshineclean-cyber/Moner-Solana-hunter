@@ -11,6 +11,8 @@ import { memeChart } from '../ui/chart.js';
 import { verdict, progressLine, errorNote, disclaimer } from '../ui/parts.js';
 import { rerender, currentHash } from '../ui/bus.js';
 import { launchForensics, firstBlock } from '../data/chain.js';
+import { oddsFor } from '../phonePicks.js';
+import { judgement, priceLine } from '../ui/judge.js';
 
 let v = { mint: null };
 let charts = [];
@@ -59,9 +61,11 @@ function manualForm(d) {
   const missing = [...new Set([...d.screen.unknown_required, ...MANUAL_NUM.filter((k) => !(k in d.input) || d.sources[k] === 'manual')])];
   const nums = missing.filter((k) => !MANUAL_BOOL.includes(k) && !['honeypot', 'mint_revoked', 'freeze_revoked', 'lp_burned_or_locked'].includes(k));
   const bools = [...missing.filter((k) => ['honeypot', 'mint_revoked', 'freeze_revoked', 'lp_burned_or_locked'].includes(k)), ...MANUAL_BOOL];
+  const gaps = d.screen.unknown_required.length;
   return html`
-    <form class="panel" data-submit="manual-screen" autocomplete="off">
-      <h3>أكمل الفحص بنفسك</h3>
+    <details class="panel fold" data-k="manual">
+    <summary>أكمل الفحص بنفسك${gaps ? html` <small class="warn-t">${gaps === 1 ? 'في حقل أساسي ناقص' : gaps === 2 ? 'في حقلين أساسيين ناقصين' : `في ${gaps} حقول أساسية ناقصة`}</small>` : ''}</summary>
+    <form data-submit="manual-screen" autocomplete="off">
       <p class="fine">عملة جديدة؟ <button type="button" class="btn small" data-act="meme-onchain" ${v.onchainBusy ? 'disabled' : ''}>${v.onchainBusy ? 'عم يقرأ السلسلة…' : 'املأ البنادل والقنّاصين من السلسلة'}</button> بيقرأ بلوك إنشاء العملة وأول البلوكات بعده.</p>
       <p class="fine">هذه المعلومات لا تعطيها المصادر المجانية بشكل موثوق. خذها من ${extLink(`https://app.bubblemaps.io/sol/token/${d.mint}`, 'Bubblemaps')} أو ${extLink(`https://gmgn.ai/sol/token/${d.mint}`, 'GMGN')} ثم أدخلها هنا. اترك الحقل فارغاً إن لم تعرف.</p>
       <div class="grid2">
@@ -74,7 +78,7 @@ function manualForm(d) {
           <option value="false" ${m[k] === false ? 'selected' : ''}>لا</option>
         </select></div>`)}
       <button class="btn primary" type="submit">أعد الفحص بهذه القيم</button>
-    </form>`;
+    </form></details>`;
 }
 
 function planText(d) {
@@ -105,34 +109,20 @@ function links(d) {
   </div>`;
 }
 
-export function render({ mint }) {
-  if (v.mint !== mint) load(mint);
-  const back = html`<a class="btn" href="#/memes">كل عملات الميم</a>`;
-  if (v.loading) return html`<h1>فحص العملة</h1>${progressLine('فحص الأمان وجلب الشموع…')}`;
-  if (v.error) return html`<h1>فحص العملة</h1>${errorNote(v.error, 'reload-meme')}${back}`;
-  const d = v.data;
+// The coin's judgement as the hunt shows it, here also for one that is avoided.
+function asPick(d) {
+  const p = { kind: 'meme', id: `meme:${d.mint}`, title: d.symbol, ...d.judge, plan: d.plan };
+  return { ...p, odds: oddsFor(p) };
+}
+
+const STAGE_WORD = { zone: 'منطقة دخول', zoneQuiet: 'منطقة دخول بلا حجم', avoid: 'تجنّب', broken: 'هيكل مكسور', chasing: 'تطير الآن' };
+
+function safetySection(d) {
   const sc = d.screen;
-  const p = d.plan;
-  const img = safeUrl(d.image);
   const risks = d.details?.risks || [];
   return html`
-    <div class="row" style="border:0">
-      ${img.startsWith('https://') ? html`<img class="logo" src="${img}" alt="" referrerpolicy="no-referrer" width="44" height="44">` : html`<span class="logo">${d.symbol.slice(0, 2)}</span>`}
-      <div class="name"><h1 style="margin:0">${d.symbol}</h1><small>${d.name}</small></div>
-      <div class="end">${verdict(sc)}</div>
-    </div>
-    <p class="fine num">${d.mint}</p>
-    <div class="meter">
-      <div><span>السعر</span><b class="num">${f.price(d.priceUsd)}</b></div>
-      <div><span>القيمة السوقية</span><b class="num">${f.usd(d.mcap)}</b></div>
-      <div><span>السيولة</span><b class="num">${d.dexId === 'pumpfun' ? 'منحنى pump' : f.usd(d.liq)}</b></div>
-      <div><span>حجم 24 ساعة</span><b class="num">${f.usd(d.vol.h24)}</b></div>
-      <div><span>ساعة</span><b class="num ${d.chg.h1 >= 0 ? 'long-t' : 'short-t'}">${f.pct(d.chg.h1, 0)}</b></div>
-      <div><span>العمر</span><b>${d.ageMin !== null ? f.duration(d.ageMin * 60000) : '—'}</b></div>
-    </div>
-
     <h2>الفحص الأمني</h2>
-    <p><b>${sc.ar.verdict}</b></p>
+    <p>${verdict(sc)} <b>${sc.ar.verdict}</b></p>
     ${sc.ar.hard_red_flags.length ? html`<h3>علامات خطر</h3><ul class="list-flags flag-fail">${sc.ar.hard_red_flags.map((x) => html`<li>${x}</li>`)}</ul>` : ''}
     ${sc.ar.warnings.length ? html`<h3>تحذيرات</h3><ul class="list-flags flag-warn">${sc.ar.warnings.map((x) => html`<li>${x}</li>`)}</ul>` : ''}
     ${sc.ar.unknown_required.length ? html`<h3>حقول أساسية مجهولة</h3><ul class="list-flags">${sc.ar.unknown_required.map((x) => html`<li>${x}</li>`)}</ul>` : ''}
@@ -140,17 +130,21 @@ export function render({ mint }) {
     ${d.details?.lpNote ? html`<p class="fine">${d.details.lpNote}</p>` : ''}
     ${d.errors?.length ? html`<div class="note danger">${d.errors.join('، ')}</div>` : ''}
     ${manualForm(d)}
-    <details class="panel">
+    <details class="panel fold" data-k="inputs">
       <summary>القيم المستخدمة في الفحص ومصدر كل قيمة</summary>
       <div class="tbl-wrap"><table class="tbl"><tbody>
         ${Object.entries(d.input).filter(([k]) => FIELD_AR[k]).map(([k, val]) => html`<tr><td>${FIELD_AR[k]}${REQUIRED.includes(k) ? ' *' : ''}</td><td class="num">${fieldValue(val)}</td><td class="muted">${SOURCE_AR[d.sources[k]] || d.sources[k]}</td></tr>`)}
       </tbody></table></div>
       ${risks.length ? html`<h3>ملاحظات RugCheck</h3><ul class="list-flags">${risks.map((r) => html`<li>${r.name}${r.description ? html` <span class="fine">${r.description}</span>` : ''}</li>`)}</ul>` : ''}
-    </details>
+    </details>`;
+}
 
+function planSection(d) {
+  const p = d.plan;
+  return html`
     <h2>خطة الدخول والخروج</h2>
     <div class="ticket">
-      <div class="ticket-head"><div class="ticket-coin"><b>${d.symbol}</b></div><span class="status ${p.stage === 'zone' ? 'valid' : 'missed'}">${p.stage === 'zone' ? 'منطقة دخول' : p.stage === 'avoid' ? 'تجنّب' : 'انتظر'}</span>
+      <div class="ticket-head"><div class="ticket-coin"><b>${d.symbol}</b></div><span class="status ${p.stage === 'zone' ? 'valid' : 'missed'}">${STAGE_WORD[p.stage] || 'انتظر'}</span>
         <div class="ticket-meta"><span>${p.stageText}</span></div></div>
       <div class="perf" aria-hidden="true"></div>
       <div class="ticket-body">
@@ -159,22 +153,52 @@ export function render({ mint }) {
           <dt>الوقف</dt><dd><span class="num short-t">${f.price(p.stop)}</span></dd><span class="delta num">-${p.slPct.toFixed(0)}%</span>
           ${p.impulse ? html`<dt>القمة المحلية</dt><dd><span class="num">${f.price(p.impulse.high)}</span></dd><span class="delta num">السعر تحتها ${p.offHighPct.toFixed(0)}%</span>` : ''}
         </dl>
+        ${priceLine(d.judge || {})}
         <div class="targets">${p.ladder.map((x) => html`<div><span>${x.x}x — بيع ${x.sellPct}%</span><b class="num">${f.price(x.price)}</b></div>`)}</div>
         <div class="evidence">الحجم المقترح ${f.money(p.sizing.size)} من ميزانية ميم ${f.money(p.sizing.budget)}، وأقصى خسارة عند الوقف ${f.money(p.sizing.maxLoss)}.</div>
       </div>
     </div>
-    <ul class="reasons">${p.rules.map((x) => html`<li>${x}</li>`)}</ul>
-    ${p.notes.length ? html`<div class="note calm">${p.notes.map((x) => html`<div>${x}</div>`)}</div>` : ''}
-    ${d.candles?.length ? html`<div class="chart-box"><div class="legend" id="meme-legend"></div><div class="chart" id="meme-chart" role="img" aria-label="شارت 5 دقائق مع منطقة الدخول والوقف"></div></div><p class="fine">شموع 5 دقائق لآخر 24 ساعة من GeckoTerminal. الخطان البنفسجيان حدود منطقة الدخول.</p>` : html`<p class="fine">${d.candleError ? `الشموع غير متاحة الآن (${d.candleError}).` : 'لا توجد شموع كافية.'}</p>`}
     <div class="btn-row">
       <button class="btn primary" data-act="copy-meme">انسخ الخطة</button>
       <button class="btn" data-act="watch-meme">راقب العملة</button>
       <button class="btn" data-act="journal-meme">سجّل في الدفتر</button>
     </div>
+    ${d.candles?.length ? html`<div class="chart-box"><div class="legend" id="meme-legend"></div><div class="chart" id="meme-chart" role="img" aria-label="شارت 5 دقائق مع منطقة الدخول والوقف"></div></div><p class="fine">شموع 5 دقائق لآخر 24 ساعة من GeckoTerminal. الخطان البنفسجيان حدود منطقة الدخول.</p>` : html`<p class="fine">${d.candleError ? `الشموع غير متاحة الآن (${d.candleError}).` : 'لا توجد شموع كافية.'}</p>`}
+    <ul class="reasons">${p.rules.map((x) => html`<li>${x}</li>`)}</ul>
+    ${p.notes.length ? html`<div class="note calm">${p.notes.map((x) => html`<div>${x}</div>`)}</div>` : ''}`;
+}
+
+export function render({ mint }) {
+  if (v.mint !== mint) load(mint);
+  const back = html`<a class="btn" href="#/memes">كل عملات الميم</a>`;
+  if (v.loading) return html`<h1>فحص العملة</h1>${progressLine('فحص الأمان وجلب الشموع…')}`;
+  if (v.error) return html`<h1>فحص العملة</h1>${errorNote(v.error, 'reload-meme')}${back}`;
+  const d = v.data;
+  const img = safeUrl(d.image);
+  // A coin to stay away from says why before it shows a plan.
+  const sections = d.screen.level === 'avoid' ? [safetySection(d), planSection(d)] : [planSection(d), safetySection(d)];
+  return html`
+    <header class="coin-head">
+      ${img.startsWith('https://') ? html`<img class="logo" src="${img}" alt="" referrerpolicy="no-referrer" width="48" height="48">` : html`<span class="logo" aria-hidden="true">${d.symbol.slice(0, 2)}</span>`}
+      <div class="ch-name"><h1>${d.symbol}</h1><small>${d.name}</small></div>
+      <div class="ch-px"><b class="num">${f.price(d.priceUsd)}</b><span><span class="num ${d.chg.h1 >= 0 ? 'long-t' : 'short-t'}">${f.pct(d.chg.h1, 0)}</span> بساعة</span></div>
+    </header>
+    <p class="fine num addr">${d.mint}</p>
+    ${d.judge ? judgement(asPick(d)) : ''}
+    <div class="meter">
+      <div><span>القيمة السوقية</span><b class="num">${f.usd(d.mcap)}</b></div>
+      <div><span>السيولة</span><b class="num">${d.dexId === 'pumpfun' ? 'منحنى pump' : f.usd(d.liq)}</b></div>
+      <div><span>حجم 24 ساعة</span><b class="num">${f.usd(d.vol.h24)}</b></div>
+      <div><span>العمر</span><b>${d.ageMin !== null ? f.duration(d.ageMin * 60000) : '—'}</b></div>
+      <div><span>الحاملين</span><b class="num">${d.jup?.holderCount ? d.jup.holderCount.toLocaleString('en-US') : '—'}</b></div>
+      <div><span>جودة التداول</span><b>${{ high: 'عالية', medium: 'متوسطة', low: 'ضعيفة' }[d.jup?.organicScoreLabel] || '—'}</b></div>
+    </div>
+    ${sections}
 
     <h2>الزخم والجودة <span class="h-sub num">${d.score}/100</span></h2>
-    <ul class="reasons">${d.factors.map((x) => html`<li><span class="num ${x.d > 0 ? 'long-t' : 'short-t'}">${x.d > 0 ? '+' : ''}${x.d}</span> ${x.text}</li>`)}</ul>
-    ${d.jup ? html`<p class="fine">Jupiter: جودة التداول ${d.jup.organicScoreLabel || '—'}، عدد الحاملين ${d.jup.holderCount ?? '—'}${d.jup.audit?.isSus ? '، ومصنّفة مشبوهة' : ''}.</p>` : ''}
+    <p class="fine">قوة التداول لحالها، قبل ما ينحسب الأمان ومكان الدخول والسوق العام.</p>
+    <ul class="why">${d.factors.map((x) => html`<li><span class="pt num ${x.d > 0 ? 'up' : 'down'}">${x.d > 0 ? '+' : ''}${x.d}</span><span>${x.text}</span></li>`)}</ul>
+    ${d.jup?.audit?.isSus ? html`<p class="note">Jupiter مصنّفها مشبوهة.</p>` : ''}
 
     <h2>روابط</h2>
     ${links(d)}

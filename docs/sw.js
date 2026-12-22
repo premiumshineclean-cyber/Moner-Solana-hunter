@@ -1,6 +1,6 @@
 // Service worker: keeps the app shell offline and opens the right screen when
 // a notification is tapped. Market data is never cached here (always live).
-const VERSION = 'moner-2026-12-21-8';
+const VERSION = 'moner-2026-12-22-1';
 const SHELL = [
   './',
   'index.html',
@@ -20,6 +20,7 @@ const SHELL = [
   'icons/maskable-512.png',
   'icons/apple-touch-icon.png',
   'icons/favicon-32.png',
+  'js/theme.js',
   'js/app.js',
   'js/state.js',
   'js/store.js',
@@ -73,6 +74,8 @@ const SHELL = [
   'js/ui/chart.js',
   'js/ui/dom.js',
   'js/ui/format.js',
+  'js/ui/judge.js',
+  'js/ui/stats.js',
   'js/ui/parts.js',
   'js/views/alerts.js',
   'js/views/home.js',

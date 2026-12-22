@@ -3,6 +3,7 @@ import { html, raw, safeUrl } from './dom.js';
 import * as f from './format.js';
 import { strategyById, tfLabel } from '../ta/strategies.js';
 import { crowdFit, btcAgainst } from '../engines/context.js';
+import { scorePill } from './judge.js';
 
 export const ICON = {
   up: raw('<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2 11 10H1z" fill="currentColor"/></svg>'),
@@ -39,8 +40,8 @@ export function clusterNote(res) {
   return html`<p class="crowd-note">نفس رهان ${others}: حركتهم متشابهة جداً، فخذ وحدة بس. ${c.pick === res.coin ? 'هاي الأقوى بينهم.' : `الأقوى بينهم ${c.pick}.`}</p>`;
 }
 
-// One perp plan as a ticket.
-export function perpTicket(res, { link = true } = {}) {
+// One perp plan as a ticket. `pick` is the same trade as the hunt ranked it.
+export function perpTicket(res, { link = true, pick = null } = {}) {
   const s = res.signal;
   const p = res.plan;
   const strat = strategyById(s.strategy);
@@ -48,7 +49,7 @@ export function perpTicket(res, { link = true } = {}) {
   const inner = html`
     <div class="ticket-head">
       <div class="ticket-coin"><b>${res.coin}</b>${sidePill(s.side)}</div>
-      ${stamp(res.quality)}
+      <div class="ticket-marks">${stamp(res.quality)}${pick ? scorePill(pick) : ''}</div>
       <div class="ticket-meta">
         <span>${strat?.name || s.strategy}</span>
         <span>فريم ${tfLabel(res.tf)}</span>
@@ -120,7 +121,7 @@ export function memeRow(r) {
       <div class="name"><b>${r.symbol}</b><small>${r.name}</small></div>
       <div class="sub">${verdict(r.screen)}${stageShort ? html`<span>${stageShort}</span>` : ''}<span class="num">${f.usd(r.mcap)}</span></div>
       <div class="end">
-        <span class="score num" title="درجة الزخم والجودة">${r.rank ?? r.score ?? '—'}</span>
+        ${r.judge ? scorePill(r.judge) : html`<span class="score num" title="درجة الزخم والجودة">${r.rank ?? r.score ?? '—'}</span>`}
         <span class="num ${r.chg?.h1 >= 0 ? 'long-t' : 'short-t'}">${f.pct(r.chg?.h1, 0)}</span>
       </div>
     </a>`;
@@ -149,3 +150,13 @@ export function errorNote(msg, retryAct) {
 export function disclaimer() {
   return html`<p class="fine">أداة تحليل للاستخدام الشخصي، وليست نصيحة مالية. النتائج التاريخية لا تضمن المستقبل، والرافعة العالية قد تصفّي الحساب بحركة صغيرة. جرّب بمبالغ صغيرة أولاً.</p>`;
 }
+
+// How to give the watcher its Telegram bot. Only the user can do it: the token
+// is theirs, and it goes into the server's variables and nowhere else.
+export const botSteps = () => html`<ol class="how">
+    <li>على تيليجرام افتح <b>@BotFather</b> وابعتله <span class="num">/newbot</span>، وخد التوكن اللي بيعطيك ياه.</li>
+    <li>على Railway: مشروع Moner Solana Hunter ← الخدمة <span class="num">watcher</span> ← <span class="num">Variables</span>.</li>
+    <li>ضيف متغيّر اسمه <b class="num">TELEGRAM_BOT_TOKEN</b> وحط التوكن فيه، وبعدها اكبس <span class="num">Deploy</span>.</li>
+    <li>ابعت للبوت أي رسالة: أول محادثة خاصة بتصير صاحبته، وما بيرد على غيرها.</li>
+  </ol>
+  <p class="fine">لا تبعت التوكن لحدا ولا تكتبه بأي محادثة. استعمل بوت جديد لهالسيرفر، لأن برنامجين بنفس البوت بيتعارضوا.</p>`;

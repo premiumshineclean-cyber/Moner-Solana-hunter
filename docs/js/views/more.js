@@ -5,14 +5,17 @@ import { health, clearCache } from '../data/http.js';
 import { STRATEGIES } from '../ta/strategies.js';
 import { PHANTOM_FEE_PCT } from '../engines/perps.js';
 import { rerender } from '../ui/bus.js';
-import { forgetServer, loadServer } from '../data/server.js';
+import { forgetServer, loadServer, server } from '../data/server.js';
+import { SOURCES, sourceReport } from '../engines/quality.js';
+import { MEME_FACTORS, SCORE_BASE, ENTER_MIN } from '../engines/score.js';
+import { botSteps } from '../ui/parts.js';
 
 export function renderMore() {
   const item = (href, title, sub) => html`<li><a class="row compact" href="${href}"><div class="name"><b>${title}</b></div><div class="sub">${sub}</div><div class="end muted" aria-hidden="true">‹</div></a></li>`;
   return html`
     <h1>المزيد</h1>
     <ul class="rows">
-      ${item('#/live', 'السيرفر 24/7', 'الصفقات الوهمية اللي ربحت وخسرت، والتعلّم الذاتي')}
+      ${item('#/live', 'السيرفر 24/7', 'بوت تيليجرام، هل الدرجة صادقة، الصفقات الوهمية، والتعلّم')}
       ${item('#/overview', 'اللوحة الكاملة', 'مراكزك وكل الإشارات والميمز والرادار بصفحة وحدة')}
       ${item('#/alerts', 'التنبيهات', 'الخطط اللي عم تراقبها وتنبيهات الهاتف')}
       ${item('#/positions', 'مراكزي', 'نصيحة لكل مركز مفتوح ونتيجتك الحقيقية من Phantom')}
@@ -20,9 +23,9 @@ export function renderMore() {
       ${item('#/wallet', 'محفظتك', 'رصيد سولانا ومراكز Phantom Perps، قراءة فقط')}
       ${item('#/journal', 'دفتر الصفقات', 'نتيجتك الحقيقية صفقة بصفقة')}
       ${item('#/calc', 'حاسبة الرافعة', 'الحجم والهامش وسعر التصفية')}
-      ${item('#/settings', 'الإعدادات', 'المخاطرة، الفلاتر، المفاتيح الاختيارية')}
-      ${item('#/sources', 'مصادر البيانات', 'حالة كل مصدر الآن')}
-      ${item('#/guide', 'كيف يعمل التطبيق', 'الإشارات، الاختبار، الفحص الأمني، التثبيت، مراقب تيليجرام')}
+      ${item('#/settings', 'الإعدادات', 'المخاطرة، الليل والنهار، الفلاتر، المفاتيح الاختيارية')}
+      ${item('#/sources', 'مصادر البيانات', 'مين شغّال هلق، ووزن كل مصدر بالتقييم')}
+      ${item('#/guide', 'كيف يعمل التطبيق', 'كيف منحسب الدرجة، الرافعة، الإشارات المبكرة، البوت، التثبيت')}
     </ul>`;
 }
 
@@ -32,6 +35,12 @@ export function renderSettings() {
   const s = db.settings;
   return html`
     <h1>الإعدادات</h1>
+    <h2>الشكل</h2>
+    <div class="field"><label for="s-theme">الليل والنهار</label>
+      <select id="s-theme" data-change="theme">
+        ${[['auto', 'متل الهاتف (تلقائي)'], ['light', 'نهاري دايماً'], ['dark', 'ليلي دايماً']].map(([v, l]) => html`<option value="${v}" ${s.theme === v ? 'selected' : ''}>${l}</option>`)}
+      </select></div>
+
     <h2>المخاطرة</h2>
     <div class="grid2">
       ${num('accountUsd', 'رصيد الحساب $', { min: 1 })}
@@ -83,69 +92,114 @@ export function renderSettings() {
     </div>`;
 }
 
-const SOURCES = [
-  ['hyperliquid', 'Hyperliquid', 'أسعار وشموع وأسواق Phantom Perps ومراكزك. أساسي.'],
-  ['dexscreener', 'DexScreener', 'اكتشاف عملات الميم وأزواج التداول. أساسي.'],
-  ['rugcheck', 'RugCheck', 'تقرير أمان العملة. أساسي للفحص.'],
-  ['geckoterminal', 'GeckoTerminal', 'العملات الرائجة وشموع الميم. محدود الطلبات.'],
-  ['jupiter', 'Jupiter', 'جودة التداول وعدد الحاملين. اختياري.'],
-  ['trench', 'trench.bot', 'المحافظ المجمّعة وتاريخ المطوّر. اختياري وغير رسمي.'],
-  ['alternative.me', 'مؤشر الخوف والطمع', 'مزاج السوق العام. اختياري.'],
-  ['coingecko', 'CoinGecko', 'قيمة سوق الكريبتو كله وحصة البيتكوين. اختياري.'],
-  ['solana-rpc', 'Solana RPC', 'رصيد محفظتك وفحص السلسلة للإطلاقات (Solana العام ثم PublicNode، أو رابطك).'],
-];
+// --- sources -----------------------------------------------------------------------------
+
+const ABOUT = {
+  hyperliquid: 'أسعار وشموع وأسواق Phantom Perps ومراكزك. أساسي.',
+  dexscreener: 'اكتشاف عملات الميم وأزواج التداول. أساسي.',
+  rugcheck: 'تقرير أمان العملة. أساسي للفحص.',
+  chain: 'السكّ والتجميد وأكبر المحافظ وفحص الإطلاقات، ورصيد محفظتك (رابط سولانا العام، بعده PublicNode، أو رابطك).',
+  geckoterminal: 'عدد المشترين المختلفين وشموع الميم والرائج. محدود الطلبات.',
+  jupiter: 'جودة التداول وعدد الحاملين. اختياري.',
+  trench: 'المحافظ المجمّعة وتاريخ المطوّر. اختياري وغير رسمي.',
+  fng: 'مزاج السوق العام. اختياري.',
+  coingecko: 'قيمة سوق الكريبتو كله وحصة البيتكوين. اختياري.',
+};
+const STATE = { ok: ['ok', 'شغّال'], shaky: ['warn', 'متقطّع'], down: ['bad', 'واقف'], idle: ['off', 'لسا ما انطلب'] };
+const ORDER = { down: 0, shaky: 1, ok: 2, idle: 3 };
+const badge = (state) => { const [cls, ar] = Object.hasOwn(STATE, state) ? STATE[state] : STATE.idle; return html`<span class="dot-ok ${cls}" aria-hidden="true"></span>${ar}`; };
 
 export function renderSources() {
+  const mine = sourceReport(health);
+  const theirs = Array.isArray(server.snap?.quality) ? server.snap.quality : [];
+  const list = [...mine].sort((a, b) => ORDER[a.state] - ORDER[b.state]);
+  const bad = mine.filter((x) => x.state === 'down' || x.state === 'shaky').length;
   return html`
     <h1>مصادر البيانات</h1>
-    <p class="fine">كل المصادر عامة وللقراءة فقط. إذا تعطل مصدر اختياري يكمل التطبيق بدونه ويوضح ما نقص.</p>
-    <div class="tbl-wrap"><table class="tbl">
-      <thead><tr><th>المصدر</th><th>الحالة</th><th>آخر نجاح</th><th>آخر خطأ</th></tr></thead>
-      <tbody>${SOURCES.map(([key, name, about]) => {
-        const h = health[key];
-        const st = !h ? 'لم يُستخدم بعد' : h.lastErrorAt && (!h.lastOk || h.lastErrorAt > h.lastOk) ? 'متعطل' : 'يعمل';
-        return html`<tr><td><b>${name}</b><br><span class="fine">${about}</span></td><td class="${st === 'يعمل' ? 'long-t' : st === 'متعطل' ? 'short-t' : 'muted'}">${st}</td>
-          <td>${h?.lastOk ? f.ago(h.lastOk) : '—'}${h?.latencyMs ? html`<br><span class="fine num">${h.latencyMs}ms</span>` : ''}</td><td>${h?.lastError ? html`${h.lastError}<br><span class="fine">${f.ago(h.lastErrorAt)}</span>` : '—'}</td></tr>`;
-      })}</tbody>
-    </table></div>
+    <p class="brief small">${bad ? html`<strong>${bad === 1 ? 'في مصدر واحد مش مستقر هلق.' : bad === 2 ? 'في مصدرين مش مستقرين هلق.' : `في ${bad} مصادر مش مستقرة هلق.`}</strong> التقييم بيعتمد عليها أقل، والثقة بتنزل.` : mine.every((x) => x.state === 'idle') ? 'لسا ما طلبنا بيانات بهالزيارة. اكبس اصطاد وارجع.' : html`<strong>كل المصادر اللي طلبناها عم ترد.</strong>`}</p>
+    <ul class="src-list">${list.map((x) => {
+      const h = health[SOURCES[x.id].health];
+      const other = theirs.find((q) => q.id === x.id);
+      const weight = Math.round(x.trust * x.reliability * 100);
+      return html`<li>
+        <div class="sl-top"><b>${x.ar}</b><span class="sl-state">${badge(x.state)}</span></div>
+        <p class="fine">${ABOUT[x.id] || ''}</p>
+        <div class="sl-weight"><span>وزنه بالتقييم</span><span class="bar" aria-hidden="true"><i style="inline-size:${weight}%"></i></span><b class="num">${weight}%</b></div>
+        <p class="sl-facts">${x.state === 'idle' ? '' : html`<span>${x.lastOk ? `آخر رد ${f.ago(x.lastOk)}` : 'ما رد ولا مرة'}</span>${h?.latencyMs ? html`<span><span class="num">${h.latencyMs}ms</span></span>` : ''}<span>نجح <span class="num">${x.ok}</span> من <span class="num">${x.ok + x.fail}</span></span>`}${other ? html`<span>على السيرفر: ${badge(other.state)}</span>` : ''}</p>
+        ${x.error ? html`<p class="sl-err">آخر خطأ ${f.ago(h?.lastErrorAt)}: <span class="num">${x.error}</span></p>` : ''}
+      </li>`;
+    })}</ul>
+    <p class="fine">كل المصادر عامة وللقراءة فقط. الوزن بيبلّش من قرب المصدر من الحقيقة (السلسلة والمنصة أعلى من المواقع اللي بتنقل عنها)، وبينزل مع كل طلب بيفشل. إذا وقف مصدر اختياري بيكمّل التطبيق بدونه وبيقلك شو نقص.</p>
     <div class="btn-row"><button class="btn" data-act="clear-cache">امسح الذاكرة المؤقتة</button></div>`;
 }
+
+// --- the guide ---------------------------------------------------------------------------------
+
+const signed = (x) => (x > 0 ? `+${x}` : x < 0 ? `−${Math.abs(x)}` : '0');
 
 export function renderGuide() {
   return html`
     <h1>كيف يعمل التطبيق</h1>
+    <p class="brief small">اكبس <strong>اصطاد</strong> وشوف الدرجة والتوصية والمستويات. القرار والتنفيذ إلك، من محفظتك.</p>
+
+    <h2>الدرجة من 100</h2>
+    <p>كل صفقة، رافعة أو ميم أو إطلاق، بتاخد درجة وحدة بنفس الطريقة على الهاتف والسيرفر والبوت. من <b class="num">${ENTER_MIN}</b> وطالع «مناسبة للدخول». تحتها «غير مناسبة حالياً» مع شو بيغيّرها. وإذا فيها خطر حقيقي بتطلع «عالية المخاطر» مهما كانت ميزاتها.</p>
+    <p>الميم بتبلّش من <b class="num">${SCORE_BASE}</b>، وكل عامل بيزيد أو بينقّص ضمن حدّه:</p>
+    <div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th scope="col">العامل</th><th scope="col">أقصى خصم</th><th scope="col">أقصى زيادة</th></tr></thead>
+      <tbody>${Object.values(MEME_FACTORS).map((x) => html`<tr><th scope="row">${x.ar}</th><td class="num ${x.min < 0 ? 'short-t' : 'muted'}">${signed(x.min)}</td><td class="num long-t">${signed(x.max)}</td></tr>`)}</tbody>
+    </table></div>
+    <p class="fine">وفي سقوف ما بتعوّضها أي ميزة، متل صلاحية سكّ مفتوحة، مطوّر باع، فحص ناقص، أو سعر قديم: الدرجة بتوقف عند السقف وبينكتب السبب.</p>
+    <h3>الثقة بالبيانات</h3>
+    <p>كل رقم معه مصدره ووقته. السلسلة والمنصة نفسها وزنها كامل، والمواقع اللي بتنقل عنها أقل. القديم بيفقد قيمته، والناقص بينحسب ناقص مش سليم، وإذا مصدرين اختلفوا مناخد الأسوأ. ولما الثقة بتضعف، الدرجة إلها سقف.</p>
+    <h3>قابلية الانفجار</h3>
+    <p>رقم لحاله: قديش ممكن تتحرك بقوة إذا مشيت. عالية ما بتعني أأمن، وما بترفع الدرجة.</p>
+
     <h2>صفقات الرافعة</h2>
-    <p>يجلب أسواق Phantom Perps من Hyperliquid (نفس الأسعار والرافعة القصوى)، ويحلل أكثر الأسواق تداولاً مع BTC وETH وSOL دائماً. لكل سوق يختبر أربع استراتيجيات على تاريخه هو، ولا يعرض إشارة إلا من استراتيجية كانت رابحة على نفس السوق بعد الرسوم.</p>
+    <p>التطبيق بيجيب أسواق Phantom Perps من Hyperliquid (نفس الأسعار ونفس أقصى رافعة)، وبيحلّل الأكثر تداولاً مع BTC وETH وSOL دايماً. على كل سوق بيجرّب ${STRATEGIES.length === 4 ? 'أربع' : STRATEGIES.length} استراتيجيات على تاريخه هو، وما بيعرض إشارة إلا من استراتيجية ربحت على نفس السوق بعد الرسوم.</p>
     <ul class="reasons">${STRATEGIES.map((s) => html`<li><b>${s.name}:</b> ${s.about}</li>`)}</ul>
-    <p>كل إشارة فيها الدخول والوقف وثلاثة أهداف (1R و2R و3R)، وأعلى رافعة تبقي التصفية أبعد من الوقف بمرة ونصف، وحجم الصفقة بحيث تخسر النسبة التي حددتها فقط إذا ضرب الوقف.</p>
+    <p>كل إشارة فيها الدخول والوقف وتلات أهداف (1R و2R و3R)، وأعلى رافعة بتخلّي التصفية أبعد من الوقف بمرة ونص، وحجم بيخسّرك النسبة اللي حددتها بس إذا ضرب الوقف.</p>
     <h3>قراءة الاختبار التاريخي</h3>
-    <p>R هي مقدار المخاطرة. +0.3R تعني أن الصفقة الواحدة ربحت في المتوسط 30% مما خاطرت به بعد الرسوم. «قوي» يحتاج 12 صفقة على الأقل ومتوسطاً فوق 0.15R وعامل ربح فوق 1.3 وأداءً موجباً في آخر 30% من الفترة. النتائج التاريخية لا تضمن المستقبل.</p>
+    <p>R هي قديش خاطرت. +0.3R يعني الصفقة ربحت وسطياً 30% من اللي خاطرت فيه بعد الرسوم. «قوي» بدها 12 صفقة ع الأقل، ومتوسط فوق 0.15R، وعامل ربح فوق 1.3، ونتيجة موجبة بآخر 30% من الفترة. النتائج التاريخية ما بتضمن المستقبل.</p>
     <h3>الرسوم والرافعة</h3>
-    <p>Phantom يأخذ 0.05% فوق رسوم Hyperliquid (0.045%)، أي ${PHANTOM_FEE_PCT}% عند الدخول ومثلها عند الخروج من قيمة المركز. على 40× هذا يساوي تقريباً 7.6% من الهامش في كل صفقة كاملة. بيتكوين على 40× تُصفّى بحركة 1.27% تقريباً عكسك.</p>
+    <p>Phantom بياخد 0.05% فوق رسوم Hyperliquid (0.045%)، يعني ${PHANTOM_FEE_PCT}% عند الدخول ومتلها عند الخروج من قيمة المركز. على 40× هاد تقريباً 7.6% من الهامش بكل صفقة كاملة. وبيتكوين على 40× بيتصفّى بحركة 1.27% تقريباً عكسك.</p>
 
     <h2>عملات الميم</h2>
-    <p>يكتشف العملات من DexScreener وGeckoTerminal، يرتبها بالزخم (عدد الصفقات، نسبة المشترين، الحجم، السيولة، العمر)، ثم يفحص الأفضل بقواعد ملفك meme-coin-hunter حرفياً. ما لا تعطيه المصادر المجانية بثقة (المحافظ المجمّعة، القنّاصون، تاريخ المطوّر، الاستنساخ) يبقى «مجهولاً» وتكمله أنت من Bubblemaps أو GMGN.</p>
-    <p>خطة الدخول: لا تشترِ الشمعة الخضراء، ادخل عند تصحيح 0.5-0.618 من آخر موجة مع عودة الحجم، وقف بين 15% و30%، اسحب رأس مالك عند 2x، وبيع الباقي على درجات. اخرج كلياً إذا باع المطوّر.</p>
+    <p>بيكتشف العملات من DexScreener وGeckoTerminal، بيرتّبها بالزخم (عدد الصفقات، نسبة المشترين، الحجم، السيولة، العمر)، وبيفحص الأفضل بقواعد ملفك meme-coin-hunter حرفياً. اللي ما بتعطيه المصادر المجانية بثقة بيضل «مش معروف»، وبتكمّله أنت من Bubblemaps أو GMGN.</p>
+    <p>خطة الدخول: لا تشتري الشمعة الخضراء. ادخل عند تصحيح 0.5–0.618 من آخر موجة مع رجعة الحجم، والوقف بين 15% و30%، واسحب رأس مالك عند 2x، وبيع الباقي على درجات. اطلع كلياً إذا باع المطوّر.</p>
+
+    <h2>الإشارات المبكرة</h2>
+    <p>السيرفر بيقرأ ترند جوجل والأخبار وريديت وبلوسكاي وماستودون وويكيبيديا كل 10 دقايق، وبيدوّر على موضوع طلع فوق مستواه المعتاد بأكتر من مكان. لكل موضوع تلات أجوبة: ساخن؟ إطلاق قريب؟ وقديش واثقين؟ الرياضة والمال والطقس والأخبار المأساوية بتنشال من القائمة.</p>
+    <p>كل توقع بينفحص بعد يوم مقابل الإطلاقات الحقيقية على pump.fun، والنسبة اللي بتشوفها بتتصلّح من النتائج.</p>
+
+    <h2>التعلّم من النتائج</h2>
+    <p>كل عملة بيحكم عليها السيرفر بتنتابع 24 ساعة: سعرها بعد ساعة و4 ساعات ويوم، وأعلى وأدنى نقطة وصلتها. من هالسجل منعرف إذا الدرجة صادقة، ومنعدّل أوزان العوامل بخطوات صغيرة، وكل تعديل بينفحص على آخر النتائج اللي ما شافها وبيرجع لورا إذا ضرّ. النتيجة كلها بصفحة <a href="#/live">السيرفر 24/7</a>.</p>
+
+    <h2 id="monitor">بوت تيليجرام</h2>
+    <p>البوت بيشتغل على السيرفر: بيبعتلك أول ما تطلع فرصة، وبيجاوبك على أوامر متل <span class="num">/top</span> و<span class="num">/early</span>، وبيفحص أي عملة بتبعتله عنوانها. حالته بصفحة <a href="#/live">السيرفر 24/7</a>.</p>
+    ${botSteps()}
+    <h3>بدون سيرفر</h3>
+    <p>إذا بدك التنبيهات بس بلا سيرفر، بمستودعك على GitHub ملف monitor.yml بيفحص الأسواق كل 15 دقيقة. هو مطفي لحد ما تشغّله، ولا تشغّله مع السيرفر بنفس البوت.</p>
+    <ul class="reasons">
+      <li>على <bdi>GitHub</bdi>: <bdi>Settings</bdi> ← <bdi>Secrets and variables</bdi> ← <bdi>Actions</bdi>، وضيف السر <bdi>TELEGRAM_BOT_TOKEN</bdi>.</li>
+      <li>بنفس الصفحة، تبويب <bdi>Variables</bdi>، ضيف المتغيّر <bdi>MONITOR_ENABLED</bdi> بقيمة <bdi>true</bdi>.</li>
+      <li>من تبويب Actions شغّل «Market monitor» بإيدك مرة للتجربة.</li>
+    </ul>
+    <p class="fine">GitHub بيوقّف الجدولة بعد 60 يوم بلا نشاط بالمستودع؛ شغّله بإيدك مرة لترجع.</p>
 
     <h2>تثبيت التطبيق على الهاتف</h2>
-    <p>آيفون: افتح الرابط في Safari ← زر المشاركة ← «إضافة إلى الشاشة الرئيسية». أندرويد: افتح في Chrome ← القائمة ← «تثبيت التطبيق». بعد التثبيت يفتح بملء الشاشة ويعمل بدون إنترنت على آخر بيانات محفوظة.</p>
-
-    <h2 id="monitor">مراقب على مدار الساعة (تيليجرام)</h2>
-    <p>في مستودعك على GitHub ملف monitor.yml يفحص الأسواق كل 15 دقيقة ويرسل الإشارات الجديدة على تيليجرام. هو معطل حتى تفعّله أنت:</p>
-    <ul class="reasons">
-      <li>أنشئ بوت تيليجرام عبر @BotFather وخذ التوكن، وأرسل له أي رسالة.</li>
-      <li>في GitHub: Settings ← Secrets and variables ← Actions ← أضف السر TELEGRAM_BOT_TOKEN.</li>
-      <li>في نفس الصفحة، تبويب Variables، أضف المتغير MONITOR_ENABLED بقيمة true.</li>
-      <li>من تبويب Actions شغّل «Market monitor» يدوياً مرة للتجربة.</li>
-    </ul>
-    <p class="fine">GitHub يوقف الجدولة بعد 60 يوماً بدون نشاط في المستودع؛ شغّله يدوياً مرة لإعادة تفعيلها.</p>
+    <p>آيفون: افتح الرابط بـ Safari ← زر المشاركة ← «إضافة إلى الشاشة الرئيسية». أندرويد: افتحه بـ Chrome ← القائمة ← «تثبيت التطبيق». بعدها بيفتح بملء الشاشة، وبيشتغل بلا إنترنت على آخر بيانات محفوظة.</p>
 
     <h2>الخصوصية والأمان</h2>
-    <p>لا حسابات ولا خوادم. كل شيء محفوظ على هاتفك. التطبيق لا يطلب توقيعاً ولا مفتاحاً خاصاً ولا ينفّذ أي صفقة؛ أنت تنفّذ بنفسك في Phantom.</p>
-    <p class="fine">هذه أداة تحليل تعليمية وليست نصيحة مالية. أغلب عملات الميم تنتهي إلى الصفر، والرافعة قد تصفّي الحساب بسرعة.</p>`;
+    <p>بلا حساب ولا تسجيل. إعداداتك ودفترك وعناوين محافظك محفوظين على هاتفك بس، والتطبيق ما بيبعت منهم شي للسيرفر. لا التطبيق ولا السيرفر ولا البوت بيطلبوا توقيع أو مفتاح خاص، وما بينفّذوا ولا صفقة: أنت بتنفّذ بإيدك على Phantom.</p>
+    <p class="fine">هاي أداة تحليل تعليمية وليست نصيحة مالية. أغلب عملات الميم بتوصل للصفر، والرافعة ممكن تصفّي الحساب بسرعة.</p>`;
 }
 
+// The look on screen follows what is stored, whoever changed it.
+const applyTheme = () => globalThis.monerTheme?.set(db.settings.theme);
+
 export const changes = {
+  theme: (el) => { setSettings({ theme: el.value }); applyTheme(); toast('حُفظ', 'ok'); },
   setting: (el) => {
     const key = el.dataset.key;
     const isNum = el.type === 'number' || /^\d+(\.\d+)?$/.test(el.value);
@@ -167,7 +221,7 @@ export const changes = {
   import: async (el) => {
     const file = el.files?.[0];
     if (!file) return;
-    try { importData(await file.text()); toast('استُوردت البيانات', 'ok'); rerender(); } catch (e) { toast(e.message || 'ملف غير صالح', 'err'); }
+    try { importData(await file.text()); applyTheme(); toast('استُوردت البيانات', 'ok'); rerender(); } catch (e) { toast(e.message || 'ملف غير صالح', 'err'); }
   },
 };
 
@@ -184,6 +238,7 @@ export const actions = {
     if (!confirm('مسح كل الإعدادات والدفتر والمراقبة من هذا الهاتف؟')) return;
     wipe();
     localStorage.removeItem('moner:cache:v1');
+    applyTheme();
     toast('مُسحت البيانات', 'ok');
     rerender();
   },

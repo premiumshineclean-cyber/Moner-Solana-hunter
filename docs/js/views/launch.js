@@ -5,6 +5,9 @@ import * as f from '../ui/format.js';
 import { db, setSettings } from '../store.js';
 import { radar } from '../radarRuntime.js';
 import { STAGE_AR, VERDICT_AR, SNIPE_SLOTS, CHECK_WHY_AR, PUMP, checklist, shortAddr, isAddress } from '../engines/radar.js';
+import { LAUNCH_PICK_MS } from '../engines/picks.js';
+import { launchAsPick } from '../phonePicks.js';
+import { judgement, verdictStrip } from '../ui/judge.js';
 import { rerender, currentHash } from '../ui/bus.js';
 import { progressLine, errorNote, disclaimer, screenDetails } from '../ui/parts.js';
 
@@ -106,6 +109,20 @@ function linksRow(l) {
   return html`<div class="links">${items.map(([u, t]) => html`<a href="${u}" target="_blank" rel="noopener noreferrer">${t}</a>`)}</div>`;
 }
 
+// The recommendation, or why the hunt does not rank this launch.
+function verdictSection(l) {
+  const p = launchAsPick(l);
+  if (p) return judgement(p);
+  const dangers = (l.flags || []).filter((x) => x.level === 'danger').map((x) => x.text);
+  const later = 'شوفها بفاحص الميم: هونيك بتنفحص متل أي ميم كوين';
+  const [key, why, need] = l.verdict === 'danger' || dangers.length ? ['risky', dangers.length ? dangers : ['الرادار لقى فيها علامات خطر'], 'ابعد عنها، في فرص غيرها']
+    : l.migrated ? ['wait', ['تخرّجت من منحنى pump.fun، فما عادت إطلاق جديد'], later]
+      : Date.now() - (l.createdAt || 0) >= LAUNCH_PICK_MS ? ['wait', ['مرق على إطلاقها أكتر من نص ساعة'], later]
+        : l.verdict === 'weak' ? ['wait', ['الرادار ما لقى فيها إشارة قوية لهلق'], 'استنى لحد ما تكمل بنود الفحص']
+          : ['wait', ['لسا ما في معلومات كافية لنحكم عليها'], 'افحصها على السلسلة من الزر تحت'];
+  return html`<section class="judge" aria-label="التوصية">${verdictStrip({ kind: 'launch', verdict: { key, why, need } })}</section>`;
+}
+
 export function render({ mint }) {
   if (!isAddress(mint)) return html`<h1>إطلاق</h1>${errorNote('عنوان العملة مش صالح')}<div class="btn-row"><a class="btn" href="#/radar">الرادار</a></div>`;
   const known = radar.open(mint);
@@ -117,21 +134,20 @@ export function render({ mint }) {
   if (!l) return html`<h1>إطلاق</h1>${v.error ? errorNote(v.error, 'launch-reload') : progressLine('جلب بيانات العملة…')}`;
   const p = Number.isFinite(l.progress) ? Math.round(l.progress * 100) : null;
   const followed = (db.settings.trackedDevs || []).includes(l.creator);
-  const dangers = (l.flags || []).filter((x) => x.level === 'danger');
   return html`
     <h1>${l.symbol || shortAddr(l.mint)} <span class="h-sub">${l.name}</span></h1>
     <div class="brief-meta">
       <span>${l.seen === 'created' ? `انطلقت ${f.ago(l.createdAt)}` : `أول ما شفناها ${f.ago(l.createdAt)}`}</span>
       <span>${STAGE_AR[l.stage] || ''}</span>
-      <span class="lr-score ${l.verdict || 'weak'}">${l.score ?? '—'}/100 · ${VERDICT_AR[l.verdict] || ''}</span>
+      <span class="lr-score ${l.verdict || 'weak'}">الرادار ${l.score ?? '—'}/100 · ${VERDICT_AR[l.verdict] || ''}</span>
     </div>
     ${v.loading ? progressLine('جلب بيانات السوق…') : ''}
     ${v.error ? errorNote(v.error, 'launch-reload') : ''}
-    ${dangers.length ? html`<div class="note danger">${dangers.map((x) => x.text).join('. ')}. الأفضل تبعد عنها.</div>` : ''}
+    ${verdictSection(l)}
     ${p !== null ? html`<div class="curve"><progress max="100" value="${p}" aria-label="منحنى الإطلاق ${p}%"></progress><span class="fine">${l.migrated ? 'تخرجت من منحنى pump.fun' : `منحنى الإطلاق تقريباً ${p}%: التخرج عند 100% (قيمة سوقية حوالي ${l.market?.solUsd > 0 ? f.usd(PUMP.gradMcapSol * l.market.solUsd) : '70 ألف دولار'})`}</span></div>` : ''}
     ${l.market ? marketPanel(l.market) : ''}
 
-    <h2>ليش هالتقييم</h2>
+    <h2>شو شاف الرادار</h2>
     ${l.flags?.length ? html`<ul class="flags">${l.flags.map((x) => html`<li class="${x.level}">${x.text}${rule(x.rule)}</li>`)}</ul>` : html`<p class="muted">لسا ما في معلومات كافية.</p>`}
 
     <h2>قائمة الفحص قبل الشراء</h2>

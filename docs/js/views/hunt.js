@@ -1,114 +1,77 @@
-// The hunt: one button that scans everything, ranks every trade on one scale
-// and puts the best one first, with why it beats the next, its plan and the
-// leverage table for Phantom. Picks come from this phone's newest scan or from
-// the watcher on Railway, whichever scanned last.
+// The hunt: one button that scans everything, ranks every trade on one scale and
+// puts the best one first as a ticket: what to do, how sure that is, where to get
+// in and out, why, and the leverage table for Phantom. Picks come from this
+// phone's newest scan or from the watcher on Railway, whichever scanned last.
 import { html } from '../ui/dom.js';
 import * as f from '../ui/format.js';
-import { state, refreshAll } from '../state.js';
+import { state, refreshAll, market } from '../state.js';
 import { db } from '../store.js';
-import { PICK_STRONG } from '../engines/picks.js';
+import { ENTER_MIN, verdictKey } from '../engines/score.js';
 import { KIND_AR, bestPicks, serverPicksOf, choosePicks } from '../phonePicks.js';
 import { nextAction } from '../engines/nextAction.js';
 import { strategyById } from '../ta/strategies.js';
 import { server, serverUrl, loadServer, watchServer } from '../data/server.js';
 import { progressLine, disclaimer, sidePill, stamp } from '../ui/parts.js';
+import { ring, scorePill, verdictStrip, gauges, reasons, ceilings, gaps, oddsLine, factorsTable, levels, levTable } from '../ui/judge.js';
 import { briefing, marketLine, liqDist } from './home.js';
-
-export const LEV_AR = { safe: 'آمنة', tight: 'ضيّقة', 'liq-first': 'بتتصفّى قبل الوقف', unavailable: 'مش متاحة' };
 
 export { serverPicksOf, choosePicks };
 
 const strategyName = (p) => p.strategyName || strategyById(p.strategy)?.name || p.strategy || '';
 
-function scoreRing(score) {
-  const C = 2 * Math.PI * 26;
-  const on = (Math.max(0, Math.min(100, score)) / 100) * C;
-  const band = score >= 70 ? 'hi' : score >= 50 ? 'mid' : 'lo';
-  return html`<div class="score-ring ${band}" role="img" aria-label="التقييم ${score} من 100">
-    <svg viewBox="0 0 64 64" aria-hidden="true"><circle class="sr-track" cx="32" cy="32" r="26"></circle><circle class="sr-val" cx="32" cy="32" r="26" stroke-dasharray="${on.toFixed(1)} ${C.toFixed(1)}"></circle></svg>
-    <b class="num">${score}</b><small>/100</small>
-  </div>`;
-}
-
-export function levTable(lev, plan) {
-  if (!lev?.rows?.length) return '';
-  const best = lev.rows.filter((r) => r.status === 'safe').map((r) => r.lev).pop();
-  return html`
-    <table class="lev-table">
-      <caption>الرافعة على Phantom Perps · أقصى رافعة لهالسوق <span class="num">${f.lev(lev.maxLeverage)}</span></caption>
-      <thead><tr><th scope="col">الرافعة</th><th scope="col">الهامش</th><th scope="col">التصفية</th><th scope="col">الحالة</th></tr></thead>
-      <tbody>${lev.rows.map((r) => (r.status === 'unavailable'
-        ? html`<tr class="lev-off"><th scope="row" class="num">${r.lev}×</th><td colspan="2" class="muted">أعلى من أقصى رافعة للسوق</td><td><span class="lev-badge unavailable">${LEV_AR.unavailable}</span></td></tr>`
-        : html`<tr class="lev-${r.status}"><th scope="row" class="num">${r.lev}×</th><td class="num">${f.money(r.margin)}</td><td><span class="num">${f.price(r.liq)}</span> <small class="num">(${r.liqPct.toFixed(1)}%)</small></td><td><span class="lev-badge ${r.status}">${LEV_AR[r.status]}</span></td></tr>`))}</tbody>
-    </table>
-    <p class="fine">الحجم محسوب من مخاطرتك: الخسارة عند الوقف <span class="num">${f.money(lev.rows.find((r) => r.riskUsd)?.riskUsd ?? 0)}</span> بكل رافعة. الرافعة بتغيّر الهامش وبُعد التصفية بس.
-      ${best ? html`الأعلى الآمنة بالجدول <b class="num">${best}×</b>` : html`<b>ولا وحدة من الرافعات بالجدول آمنة لهالوقف</b>`}${plan?.safeLeverage ? html`، والدقيقة لهالخطة <b class="num">${f.lev(plan.safeLeverage)}</b>` : ''}.</p>`;
-}
-
-function planBlock(p) {
-  if (p.kind === 'perp' && p.plan) {
-    const pl = p.plan;
-    return html`<dl class="hb-plan">
-      <div><dt>الدخول</dt><dd class="num">${f.price(pl.entry)}</dd>${Number.isFinite(pl.limitEntry) ? html`<small>أو أمر محدد <span class="num">${f.price(pl.limitEntry)}</span></small>` : ''}</div>
-      <div><dt>الوقف</dt><dd class="num short-t">${f.price(pl.stop)}</dd><small class="num">${(-pl.stopPct).toFixed(2)}%</small></div>
-      <div><dt>الهدف</dt><dd class="num long-t">${f.price(pl.target)}</dd><small>العائد/المخاطرة <span class="num">${Number.isFinite(pl.rrNet) ? pl.rrNet.toFixed(1) : '—'}</span></small></div>
-    </dl>`;
-  }
-  if (p.kind === 'meme' && p.plan) {
-    const pl = p.plan;
-    return html`<dl class="hb-plan">
-      <div><dt>منطقة الدخول</dt><dd class="num">${pl.zone ? `${f.price(pl.zone.lo)}–${f.price(pl.zone.hi)}` : f.price(pl.entry)}</dd><small>${pl.stageText || ''}</small></div>
-      <div><dt>الوقف</dt><dd class="num short-t">${f.price(pl.stop)}</dd><small class="num">−${Math.round(pl.slPct || 0)}%</small></div>
-      <div><dt>الخروج</dt><dd>عند 2x بيع النص</dd><small>والباقي على درجات</small></div>
-    </dl>`;
-  }
-  if (p.kind === 'launch') {
-    return html`<ul class="hb-rules">
-      <li>ادخل بحجم صغير بس إذا الفحص نظيف، وما تشتري الشمعة الخضراء.</li>
-      <li>عند 2x بيع النص (اسحب رأس مالك)، ووقف الخسارة بين −15% و−35%.</li>
-      <li>إذا باع المطوّر أو المحافظ الكبيرة: اطلع 100% فوراً.</li>
-    </ul>`;
-  }
-  return '';
-}
+const LAUNCH_RULES = html`<ul class="reasons">
+  <li>ادخل بحجم صغير بس إذا الفحص نظيف، وما تشتري الشمعة الخضراء.</li>
+  <li>عند 2x بيع النص (اسحب رأس مالك)، ووقف الخسارة بين −15% و−35%.</li>
+  <li>إذا باع المطوّر أو المحافظ الكبيرة: اطلع 100% فوراً.</li>
+</ul>`;
 
 function bestCard(p, source, at) {
-  const good = p.parts.filter((x) => x.pts > 0).sort((a, b) => b.pts - a.pts);
-  const weak = p.parts.filter((x) => x.pts < 0).sort((a, b) => a.pts - b.pts);
-  const sub = p.kind === 'perp' ? `${KIND_AR.perp} · ${strategyName(p)}` : KIND_AR[p.kind];
-  const strong = p.score >= PICK_STRONG;
-  return html`<article class="hunt-best kind-${p.kind}${strong ? '' : ' weak'}" aria-labelledby="hb-title">
-    ${strong ? '' : html`<p class="note hb-weak-note">ولا صفقة قوية هلق. هي الأقل ضعفاً (${p.score}/100)، فالانتظار كمان قرار.</p>`}
+  const strong = p.score >= ENTER_MIN;
+  return html`<article class="hunt-best v-${verdictKey(p)}" aria-labelledby="hb-title">
+    ${strong ? '' : html`<p class="hb-none"><b>ولا صفقة قوية هلق.</b> هي الأقل ضعفاً (${p.score}/100)، فالانتظار كمان قرار.</p>`}
     <header class="hb-head">
-      <div class="hb-title">
+      <div class="hb-id">
         <span class="hb-rank">${strong ? 'الأفضل هلق' : 'الأعلى تقييماً'} <span class="src-chip">${source === 'server' ? 'من السيرفر' : 'من جهازك'} · ${f.ago(at)}</span></span>
-        <h2 id="hb-title"><b>${p.title}</b>${p.side ? sidePill(p.side) : ''}${p.quality ? stamp(p.quality) : ''}</h2>
-        <span class="hb-kind">${sub}</span>
+        <h2 id="hb-title"><b>${p.title}</b>${p.side ? sidePill(p.side) : ''}</h2>
+        <span class="hb-kind">${KIND_AR[p.kind]}${p.kind === 'perp' && strategyName(p) ? ` · ${strategyName(p)}` : ''}${p.quality ? stamp(p.quality) : ''}</span>
       </div>
-      ${scoreRing(p.score)}
+      ${ring(p)}
     </header>
-    ${good.length ? html`<h3 class="hb-h">ليش هي</h3><ul class="hb-why">${good.slice(0, 5).map((x) => html`<li>${x.label}</li>`)}</ul>` : ''}
-    ${weak.length ? html`<h3 class="hb-h">انتبه</h3><ul class="hb-weak">${weak.slice(0, 3).map((x) => html`<li>${x.label}</li>`)}</ul>` : ''}
-    ${p.trend?.term ? html`<p class="hb-note">🌍 على ترند عالمي: «${p.trend.term}»</p>` : ''}
-    ${planBlock(p)}
-    ${p.kind === 'perp' ? levTable(p.lev, p.plan) : ''}
-    <a class="btn primary hb-go" href="${p.href}">افتح الخطة الكاملة</a>
+    ${verdictStrip(p)}
+    ${gauges(p)}
+    <div class="perf" aria-hidden="true"></div>
+    <div class="hb-body">
+      ${levels(p)}
+      ${p.kind === 'launch' ? LAUNCH_RULES : ''}
+      ${p.trend?.term ? html`<p class="hb-trend">على ترند عالمي: «${p.trend.term}»</p>` : ''}
+      ${oddsLine(p)}
+      ${reasons(p)}
+      ${ceilings(p)}
+      ${gaps(p)}
+      ${p.kind === 'perp' ? levTable(p.lev, p.plan) : ''}
+      <a class="btn primary hb-go" href="${p.href}">افتح الخطة الكاملة</a>
+      ${factorsTable(p)}
+    </div>
   </article>`;
 }
 
-function pickRow(p, i, best) {
-  const top = p.parts.filter((x) => x.pts > 0).sort((a, b) => b.pts - a.pts)[0];
-  const weak = p.parts.filter((x) => x.pts < 0).sort((a, b) => a.pts - b.pts)[0];
-  return html`<li><a class="pick-row" href="${p.href}">
-    <span class="pr-rank num">${i + 1}</span>
-    <span class="pr-main">
-      <span class="pr-name"><b>${p.title}</b><small>${KIND_AR[p.kind]}${p.side ? ` · ${f.SIDE_AR[p.side]}` : ''}</small></span>
-      ${top ? html`<span class="pr-why">${top.label}</span>` : ''}
-      ${weak ? html`<span class="pr-weak">أضعف من ${best.title}: ${weak.label}</span>` : ''}
-    </span>
-    <span class="pr-score"><b class="num">${p.score}</b><span class="pr-bar" aria-hidden="true"><i style="inline-size:${Math.max(4, p.score)}%"></i></span></span>
-  </a></li>`;
+// One line a ranked trade has to say: why it could be taken, or what it lacks.
+function rowLine(p) {
+  const top = p.parts.filter((x) => x.pts > 0 && x.label).sort((a, b) => b.pts - a.pts)[0];
+  const weak = p.parts.filter((x) => x.pts < 0 && x.label).sort((a, b) => a.pts - b.pts)[0];
+  if (verdictKey(p) === 'enter') return top ? html`<span class="pr-why">${top.label}</span>` : '';
+  const why = p.verdict?.why?.[0] || weak?.label;
+  return why ? html`<span class="pr-why lack">${why}</span>` : '';
 }
+
+const pickRow = (p, i) => html`<li><a class="pick-row" href="${p.href}">
+  <span class="pr-rank num">${i + 1}</span>
+  <span class="pr-main">
+    <span class="pr-name"><b>${p.title}</b><small>${KIND_AR[p.kind]}${p.side ? ` · ${f.SIDE_AR[p.side]}` : ''}</small></span>
+    ${rowLine(p)}
+  </span>
+  ${scorePill(p)}
+</a></li>`;
 
 function serverLine() {
   if (!serverUrl()) return html`<span>السيرفر مش مربوط · <a href="#/settings">ضيف عنوانه</a></span>`;
@@ -124,12 +87,41 @@ function dangerBanner(results) {
     liqAlertPct: db.settings.liqAlertPct,
   });
   if (a.kind !== 'position') return '';
-  return html`<a class="note danger hunt-danger" href="#/positions" role="alert">⚠️ مركز ${a.coin} قريب من التصفية: يبعد <span class="num">${a.liqDistPct.toFixed(2)}%</span>. افتحه هلق.</a>`;
+  return html`<a class="note danger hunt-danger" href="#/positions" role="alert">مركز ${a.coin} قريب من التصفية: يبعد <span class="num">${a.liqDistPct.toFixed(2)}%</span>. افتحه هلق.</a>`;
+}
+
+// The ranked trades on the sonar: the stronger one is, the nearer the middle.
+// A picture of the list below it, so it is hidden from screen readers.
+const TURN = 137.5; // degrees between two blips: they never line up
+function blips(list) {
+  return list.slice(0, 8).map((p, i) => {
+    const r = 47 - (Math.max(0, Math.min(100, p.score)) / 100) * 16;
+    const a = ((i * TURN + 40) * Math.PI) / 180;
+    return html`<i class="blip v-${verdictKey(p)}" style="left:${(50 + r * Math.sin(a)).toFixed(1)}%;top:${(50 - r * Math.cos(a)).toFixed(1)}%"></i>`;
+  });
+}
+
+const LEVEL_ICON = { on: '▲', neutral: '●', off: '▼' };
+function marketStrip(m) {
+  if (!m) return '';
+  return html`<button class="mstrip mk-${m.level}" type="button" data-act="to-market"><b><span aria-hidden="true">${LEVEL_ICON[m.level]}</span> ${m.ar}</b><span class="ms-why">${m.parts?.[0]?.text || ''}</span></button>`;
+}
+
+function marketSection(m, first) {
+  if (first) return '';
+  return html`<section id="market" class="market">
+    <h2>السوق العام</h2>
+    <p class="brief small">${briefing() || 'جاري تجهيز ملخص السوق…'}</p>
+    <div class="brief-meta">${marketLine()}</div>
+    ${m?.parts?.length ? html`<ul class="why market-parts">${m.parts.map((x) => html`<li><span class="pt num ${x.pts < 0 ? 'down' : x.pts > 0 ? 'up' : ''}">${x.pts > 0 ? '+' : x.pts < 0 ? '−' : ''}${Math.abs(Math.round(x.pts))}</span><span>${x.text}</span></li>`)}</ul>
+      <p class="fine">المجموع <span class="num">${m.score > 0 ? '+' : ''}${Math.round(m.score)}</span> من ±100. بيدخل بتقييم كل صفقة: سوق نازل بيخفّض درجات الشراء.</p>` : ''}
+  </section>`;
 }
 
 function links() {
   const s = server.snap;
-  const pre = (s?.trends?.prelaunch || []).filter((p) => !p.launches).length;
+  const early = s?.trends?.early?.list;
+  const pre = early ? early.filter((x) => x.coins?.status === 'none' && x.level !== 'weak').length : (s?.trends?.prelaunch || []).filter((p) => !p.launches).length;
   const hot = (s?.trends?.hot || []).filter((h) => !h.crypto).length;
   const sp = s?.paper?.spot?.stats;
   return html`<nav class="hunt-links" aria-label="أقسام الصيد">
@@ -147,6 +139,7 @@ export function render() {
   const list = chosen?.list || [];
   const best = list[0];
   const at = Math.max(state.perps?.at || 0, state.memes?.at || 0);
+  const m = market();
   return html`
     <h1 class="sr-only">الصيد</h1>
     ${dangerBanner(results)}
@@ -154,15 +147,14 @@ export function render() {
       <button class="hunt-btn" type="button" data-act="hunt" data-busy="${busy ? 'true' : 'false'}" aria-busy="${busy ? 'true' : 'false'}" aria-describedby="hunt-status">
         <span class="hunt-rings" aria-hidden="true"></span>
         <span class="hunt-sweep" aria-hidden="true"></span>
-        <b>${busy ? 'عم يصطاد' : 'اصطاد'}</b>
-        <small>${first && !busy ? 'ابدأ أول فحص' : 'أقوى صفقة هلق'}</small>
+        <span class="hunt-blips" aria-hidden="true">${busy ? '' : blips(list)}</span>
+        <span class="hunt-core"><b>${busy ? 'عم يصطاد' : 'اصطاد'}</b><small>${first && !busy ? 'ابدأ أول فحص' : 'أقوى صفقة هلق'}</small></span>
       </button>
       <p id="hunt-status" class="hunt-status">${at ? `آخر فحص بجهازك ${f.ago(at)}` : 'ما فحصت من جهازك لسا'} · ${serverLine()}</p>
     </section>
     ${busy ? progressLine(state.progress) : ''}
-    ${first && !busy && !best ? html`<p class="brief">الكبسة بتفحص أسواق Phantom Perps (بيتكوين وأكبر 20 عملة) وعملات الميم الجديدة، وبتختبر كل استراتيجية على تاريخ كل سوق، وبترتّب كل الصفقات من الأقوى للأضعف مع السبب.</p>` : html`
-      <p class="brief">${briefing() || 'جاري تجهيز ملخص السوق…'}</p>
-      <div class="brief-meta">${marketLine()}</div>`}
+    ${marketStrip(m)}
+    ${first && !busy && !best ? html`<p class="brief small">الكبسة بتفحص أسواق Phantom Perps (بيتكوين وأكبر 20 عملة) وعملات الميم الجديدة، وبتختبر كل استراتيجية على تاريخ كل سوق، وبترتّب كل الصفقات من الأقوى للأضعف مع السبب.</p>` : ''}
     ${best ? html`
       ${bestCard(best, chosen.source, chosen.at)}
       ${chosen.compare.length ? html`<section class="hunt-compare" aria-label="ليش الأولى أفضل">
@@ -170,11 +162,12 @@ export function render() {
         <ul>${chosen.compare.map((x) => html`<li>${x}</li>`)}</ul>
       </section>` : ''}
       ${list.length > 1 ? html`<h2 class="hunt-h2">الترتيب الكامل <small class="muted">${list.length} صفقة</small></h2>
-        <ol class="pick-list">${list.slice(1, 12).map((p, i) => pickRow(p, i + 1, best))}</ol>` : ''}` : (!first && !busy ? html`
+        <ol class="pick-list">${list.slice(1, 12).map((p, i) => pickRow(p, i + 1))}</ol>` : ''}` : (!first && !busy ? html`
       <div class="empty hunt-empty">
         <p><b>ما في صفقة بتستاهل هلق.</b> لا إشارة رافعة مجرّبة على سوقها، ولا إطلاق نظيف بأول نص ساعة، ولا ميم بمنطقة دخول.</p>
         <p class="muted">الانتظار كمان قرار. السيرفر بيضل يراقب وبيبعتلك أول ما يطلع شي.</p>
       </div>` : '')}
+    ${marketSection(m, first)}
     ${links()}
     ${disclaimer()}`;
 }
@@ -185,6 +178,7 @@ export const actions = {
     loadServer({ maxAgeMs: 0 });
     await refreshAll();
   },
+  'to-market': () => document.getElementById('market')?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }),
 };
 
 export function mount() { watchServer(true); }

@@ -6,6 +6,7 @@ import { perpTicket, coinRow, progressLine, errorNote, disclaimer } from '../ui/
 import { rerender } from '../ui/bus.js';
 import { tfLabel } from '../ta/strategies.js';
 import { PHANTOM_FEE_PCT } from '../engines/perps.js';
+import { perpScores } from '../phonePicks.js';
 
 // What the scan as a whole says before any single ticket: how much history was
 // tested, what the Bitcoin filter blocked, which signals are one bet, and the
@@ -42,6 +43,7 @@ export function render() {
   if (filter === 'long' || filter === 'short') sig = sig.filter((r) => r.signal.side === filter);
   const rest = res.filter((r) => !r.error && !(r.signal && r.plan));
   const failed = res.filter((r) => r.error);
+  const scores = perpScores();
   return html`
     <h1>صفقات الرافعة</h1>
     <div class="brief-meta">
@@ -56,7 +58,7 @@ export function render() {
         ${FILTERS.map(([v, label]) => html`<button class="chip" data-act="perp-filter" data-v="${v}" aria-pressed="${String(filter === v)}">${label}</button>`)}
       </div>
       ${evidencePanel(data)}
-      ${sig.length ? sig.map((r) => perpTicket(r)) : html`<p class="muted">لا توجد إشارة بهذا التصنيف الآن.</p>`}
+      ${sig.length ? sig.map((r) => perpTicket(r, { pick: scores.get(r.coin) })) : html`<p class="muted">لا توجد إشارة بهذا التصنيف الآن.</p>`}
       <h2>باقي الأسواق</h2>
       <p class="fine">لا توجد إشارة لها الآن. اضغط أي سوق لتشوف الشارت والاختبار التاريخي لكل استراتيجية.</p>
       <ul class="rows">${rest.map((r) => html`<li>${coinRow(r)}</li>`)}</ul>

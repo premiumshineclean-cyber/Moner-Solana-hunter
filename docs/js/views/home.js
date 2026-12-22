@@ -6,6 +6,7 @@ import { perpTicket, memeRow, progressLine, disclaimer, trendWord } from '../ui/
 import { tfLabel } from '../ta/strategies.js';
 import { radar } from '../radarRuntime.js';
 import { nextAction } from '../engines/nextAction.js';
+import { KIND_AR, bestPicks, perpScores } from '../phonePicks.js';
 
 function radarCard() {
   if (!db.settings.radarLive) return '';
@@ -49,15 +50,30 @@ export function liqDist(p, results) {
   return Number.isFinite(mark) && mark > 0 && p.liquidationPx > 0 ? (Math.abs(mark - p.liquidationPx) / mark) * 100 : null;
 }
 
-// The one decision at the top of the screen.
+// Where to get in and out of a trade, in one line.
+function levelLine(p) {
+  const L = p.levels || {};
+  const pl = p.plan || {};
+  const entry = pl.limitEntry ?? L.entry ?? pl.entry;
+  const stop = L.stop ?? pl.stop;
+  const target = L.target ?? pl.target ?? L.targets?.[0]?.px;
+  if (!(entry > 0) || !(stop > 0)) return '';
+  return html`الدخول <span class="num">${f.price(entry)}</span> · الوقف <span class="num short-t">${f.price(stop)}</span>${target > 0 ? html` · الهدف <span class="num long-t">${f.price(target)}</span>` : ''}`;
+}
+
+const HOW = {
+  perp: (p) => (p.plan?.safeLeverage ? html`رافعة آمنة حتى <span class="num">${f.lev(p.plan.safeLeverage)}</span>، وحط الوقف قبل ما تدخل.` : 'حط الوقف قبل ما تدخل.'),
+  launch: () => 'حجم صغير، ما تشتري الشمعة الخضراء، وبيع النص عند 2x.',
+  meme: () => 'عند 2x اسحب رأس مالك، وما تشتري فوق منطقة الدخول.',
+};
+
+// The one decision at the top of the screen, from the same ranking as the hunt.
 function decisionCard(results) {
+  const chosen = bestPicks();
   const a = nextAction({
     positions: (state.positions?.positions || []).map((p) => ({ coin: p.coin, side: p.side, liqDistPct: liqDist(p, results) })),
     liqAlertPct: db.settings.liqAlertPct,
-    perps: results,
-    launches: db.settings.radarLive ? radar.list('all') : [],
-    memes: state.memes?.rows || [],
-    now: Date.now(),
+    picks: chosen?.list || [],
   });
   let title;
   let lines;
@@ -66,33 +82,21 @@ function decisionCard(results) {
     title = `مركز ${a.coin} قريب من التصفية`;
     lines = [html`السعر بيبعد <span class="num">${a.liqDistPct.toFixed(2)}%</span> بس عن سعر التصفية.`, 'قلّل الحجم أو حط وقف قبل التصفية.'];
     go = 'افتح نصيحة المراكز ‹';
-  } else if (a.kind === 'perp') {
-    const p = a.res.plan;
-    title = `${a.coin}: ${a.side === 'long' ? 'شراء' : 'بيع'} (${f.QUALITY_AR[a.quality]})`;
-    lines = [
-      html`الدخول <span class="num">${f.price(p.limitEntry ?? p.entry)}</span> · الوقف <span class="num short-t">${f.price(p.stop)}</span> · أول هدف <span class="num">${f.price(p.targets?.[0])}</span>`,
-      html`رافعة آمنة حتى <span class="num">${f.lev(p.safeLeverage)}</span>، وحط الوقف قبل ما تدخل.`,
-    ];
+  } else if (a.kind === 'trade') {
+    const p = a.pick;
+    title = html`${p.title}: ${p.side ? (p.side === 'long' ? 'شراء' : 'بيع') : KIND_AR[p.kind]} مناسبة للدخول <span class="num">${p.score}/100</span>`;
+    lines = [levelLine(p), HOW[p.kind](p)].filter(Boolean);
     go = 'افتح الخطة كاملة ‹';
-  } else if (a.kind === 'launch') {
-    title = html`${a.symbol}: إطلاق اجتاز الفحص الأمني <span class="num">${a.score}/100</span>`;
-    lines = ['لا تشتري الشمعة الخضراء: استنى رجعة 40-60% عن القمة.', 'حجم صغير، وبيع النص عند 2x.'];
-    go = 'افتح الإطلاق ‹';
-  } else if (a.kind === 'meme') {
-    title = `${a.symbol} اجتازت الفحص الأمني`;
-    lines = a.plan
-      ? [a.plan.stageText, html`عند 2x اسحب رأس مالك، والوقف <span class="num">−${Math.round(a.plan.slPct)}%</span>.`]
-      : ['افتح الشارت وحدّد الدخول والوقف قبل ما تشتري.'];
-    go = 'افتح العملة ‹';
   } else {
     title = 'ما في فرصة نظيفة هلق';
-    const c = a.counts;
-    const checked = [
-      state.perps ? html`أسواق رافعة <span class="num">${c.perps}</span>` : '',
-      db.settings.radarLive ? html`إطلاقات <span class="num">${c.launches}</span>` : '',
-      state.memes ? html`عملات ميم <span class="num">${c.memes}</span>` : '',
-    ].filter(Boolean);
     lines = ['أحسن قرار هلق إنك ما تدخل: لا صفقة أحسن من صفقة غلط.'];
+    const c = a.closest;
+    if (c) lines.push(html`الأقرب <a href="${c.href}">${c.title}</a> (<span class="num">${c.score}/100</span>)${c.verdict?.need ? `: ${c.verdict.need}` : c.verdict?.why?.[0] ? `: ${c.verdict.why[0]}` : ''}.`);
+    const checked = [
+      state.perps ? html`أسواق رافعة <span class="num">${results.length}</span>` : '',
+      db.settings.radarLive ? html`إطلاقات <span class="num">${radar.list('all').length}</span>` : '',
+      state.memes ? html`عملات ميم <span class="num">${state.memes.rows.length}</span>` : '',
+    ].filter(Boolean);
     if (checked.length) lines.push(html`انفحص: ${checked.map((x, i) => html`${i ? ' · ' : ''}${x}`)}`);
   }
   const body = html`<span class="next-label">شو تعمل هلق</span><b class="next-title">${title}</b><ul class="next-lines">${lines.map((l) => html`<li>${l}</li>`)}</ul>`;
@@ -109,6 +113,7 @@ export function render() {
   const at = Math.max(state.perps?.at || 0, state.memes?.at || 0);
   const pos = state.positions?.positions || [];
   const first = !state.perps && !state.memes;
+  const scores = perpScores();
   return html`
     <h1 class="sr-only">الرئيسية</h1>
     ${first && !busy ? html`
@@ -117,7 +122,7 @@ export function render() {
         <button class="btn primary" data-act="refresh">ابدأ أول فحص</button>
       </div>` : html`
       ${first ? '' : decisionCard(results)}
-      <p class="brief">${briefing() || 'جاري تجهيز ملخص السوق…'}</p>
+      <p class="brief small">${briefing() || 'جاري تجهيز ملخص السوق…'}</p>
       <div class="brief-meta">
         <span>${at ? `آخر فحص ${f.ago(at)}` : 'لم يكتمل فحص بعد'}</span>
         ${marketLine()}
@@ -138,7 +143,7 @@ export function render() {
         </li>`;
       })}</ul>` : ''}
 
-    ${tickets.length ? html`<h2>أفضل صفقات الرافعة الآن</h2>${tickets.map((r) => perpTicket(r))}` : ''}
+    ${tickets.length ? html`<h2>أفضل صفقات الرافعة الآن</h2>${tickets.map((r) => perpTicket(r, { pick: scores.get(r.coin) }))}` : ''}
     ${state.perps && !tickets.length ? html`<h2>صفقات الرافعة</h2><p class="muted">لا توجد إشارة صالحة الآن على ${f.count(results.length, f.MARKETS)}. الإشارة تظهر فقط إذا كانت الاستراتيجية رابحة تاريخياً على نفس السوق.</p><a class="btn" href="#/perps">شوف كل الأسواق</a>` : ''}
 
     ${memes.length ? html`

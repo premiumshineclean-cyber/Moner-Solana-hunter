@@ -45,6 +45,8 @@ export const DEFAULT_SETTINGS = {
   trackedDevs: [],
   trackedWallets: [],
   launchSizePct: 50,
+  // 'auto' follows the phone; read by js/theme.js before the first paint.
+  theme: 'auto',
   settingsVersion: 2,
 };
 

@@ -321,15 +321,18 @@ export function forecastConfidence({ n, sources, known, listening, search }) {
 
 const times = (x) => (x >= 10 ? Math.round(x) : Math.round(x * 10) / 10);
 const compact = (x) => (x >= 1e6 ? `${times(x / 1e6)} مليون` : x >= 1e3 ? `${times(x / 1e3)} ألف` : String(Math.round(x)));
-const since = (ms) => (ms < HOUR ? `${Math.max(1, Math.round(ms / MIN))} دقيقة` : ms < 2 * HOUR ? 'ساعة' : ms < 11 * HOUR ? `${Math.round(ms / HOUR)} ساعات` : `${Math.round(ms / HOUR)} ساعة`);
+// Arabic counted nouns: one, two, 3-10, then 11 and up; a fraction takes the last form.
+const nOf = (n, [one, two, few, many]) => (n === 1 ? one : n === 2 ? two : `${n} ${Number.isInteger(n) && n >= 3 && n <= 10 ? few : many}`);
+const TIMES = ['مرة', 'مرتين', 'مرات', 'مرة'];
+const since = (ms) => (ms < 59.5 * MIN ? nOf(Math.max(1, Math.round(ms / MIN)), ['دقيقة', 'دقيقتين', 'دقايق', 'دقيقة']) : nOf(Math.round(ms / HOUR), ['ساعة', 'ساعتين', 'ساعات', 'ساعة']));
 
 function reasons(t) {
   const out = [];
-  if (t.search?.growth >= 2) out.push(`البحث عنه على جوجل زاد ${times(t.search.growth)} مرة خلال ${since(t.search.sinceMs)}`);
+  if (t.search?.growth >= 2) out.push(`البحث عنه على جوجل زاد ${nOf(times(t.search.growth), TIMES)} خلال ${since(t.search.sinceMs)}`);
   else if (t.search) out.push(`أكتر من ${compact(t.search.now)} بحث على جوجل`);
-  if (t.sources.length >= 2) out.push(`منتشر بـ${t.sources.length} مصادر: ${t.sources.map((s) => SRC_AR[s] || s).join('، ')}`);
-  if (t.known && t.rise >= 3) out.push(`فوق مستواه المعتاد بـ${times(Math.min(t.rise, 50))} مرات`);
-  if (t.search?.geo.length >= 2) out.push(`ترند بـ${t.search.geo.length} دول`);
+  if (t.sources.length >= 2) out.push(`منتشر ${t.sources.length === 2 ? 'بمصدرين' : `بـ${t.sources.length} مصادر`}: ${t.sources.map((s) => SRC_AR[s] || s).join('، ')}`);
+  if (t.known && t.rise >= 3) out.push(`فوق مستواه المعتاد بـ${nOf(times(Math.min(t.rise, 50)), TIMES)}`);
+  if (t.search?.geo.length >= 2) out.push(`ترند ${t.search.geo.length === 2 ? 'بدولتين' : `بـ${t.search.geo.length} دول`}`);
   if (t.meme >= 0.7) out.push(`${KIND_AR[t.kind]}: نوع بتطلع عليه عملات ميم كتير`);
   else if (t.meme < 0.35) out.push(`${KIND_AR[t.kind]}: نوع قليل ما بيصير عملة`);
   if (t.heat.dir === 'down') out.push('الاهتمام فيه عم ينزل');

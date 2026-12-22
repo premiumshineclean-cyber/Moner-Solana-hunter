@@ -1,87 +1,70 @@
 // The home screen's one decision: a position near liquidation first, then the
-// strongest backtested leverage signal, then a launch that passed every safety
-// item while still early, then a meme that passed the safety screen, else wait.
+// first trade the scoring itself calls suitable for an entry, else wait, with
+// the closest one. It keeps no rules of its own: whatever may not be the
+// decision has to be stopped by the score, and the launch test checks it is.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextAction, launchReady, LAUNCH_FRESH_MS } from '../docs/js/engines/nextAction.js';
+import { nextAction } from '../docs/js/engines/nextAction.js';
+import { launchPick, LAUNCH_PICK_MS } from '../docs/js/engines/picks.js';
+import { noteTrace } from '../docs/js/engines/launchTrace.js';
+import { scoreLaunch } from '../docs/js/engines/radar.js';
 import { parseGlobal } from '../docs/js/data/solana.js';
 
 const NOW = 1_800_000_000_000;
-const DEV = 'Dev1111111111111111111111111111111111111111';
-const perp = (coin, quality, over = {}) => ({
-  coin, quality, signal: { status: 'valid', side: 'long', strategy: 's1' }, plan: { entry: 100, stop: 95, targets: [110], safeLeverage: 5 }, ...over,
-});
-const goodLaunch = (over = {}) => ({
-  mint: 'GdCat11111111111111111111111111111111111pump', symbol: 'GCAT', seen: 'created', createdAt: NOW - 5 * 60_000, creator: DEV,
-  creatorCount: 1, cloneCount: 0, metaStatus: 'ok', meta: { twitter: 'https://x.com/goodcat' }, devBuyTokens: 30_000_000,
-  forensics: { dev: DEV, bundlePct: 2, sniperPct: 3, top10Pct: 20, devSold: false, devBoughtPct: 3, partial: false },
-  verdict: 'promising', stage: 'early', score: 82, flags: [{ level: 'good', text: 'x' }], migrated: false, ...over,
-});
+const MIN = 60_000;
+const pick = (title, score, key) => ({ kind: 'meme', title, score, href: `#/meme/${title}`, verdict: key ? { key } : undefined });
 
-test('a position near liquidation comes first', () => {
+test('a position near liquidation comes first, the nearest one', () => {
   const a = nextAction({
-    positions: [{ coin: 'ETH', side: 'long', liqDistPct: 12 }, { coin: 'BTC', side: 'short', liqDistPct: 3 }],
-    liqAlertPct: 5, perps: [perp('SOL', 'strong')], now: NOW,
+    positions: [{ coin: 'ETH', side: 'long', liqDistPct: 4 }, { coin: 'BTC', side: 'short', liqDistPct: 3 }, { coin: 'SOL', side: 'long', liqDistPct: NaN }],
+    liqAlertPct: 5,
+    picks: [pick('GEM', 80, 'enter')],
   });
-  assert.equal(a.kind, 'position');
-  assert.equal(a.coin, 'BTC');
-  assert.equal(a.tone, 'danger');
-  assert.equal(a.href, '#/positions');
+  assert.deepEqual([a.kind, a.coin, a.tone, a.href], ['position', 'BTC', 'danger', '#/positions']);
+  assert.equal(nextAction({ positions: [{ coin: 'ETH', side: 'long', liqDistPct: 12 }], liqAlertPct: 5 }).kind, 'wait', 'far from it is no alarm');
 });
 
-test('then the strongest valid leverage signal, one per cluster', () => {
-  const cl = { members: ['ETH', 'SOL'], pick: 'SOL' };
-  const a = nextAction({
-    positions: [{ coin: 'ETH', side: 'long', liqDistPct: 12 }], liqAlertPct: 5,
-    perps: [perp('DOGE', 'medium'), perp('ETH', 'strong', { cluster: cl }), perp('SOL', 'strong', { cluster: cl })], now: NOW,
+test('then the first trade called suitable, whatever scored above it', () => {
+  const a = nextAction({ picks: [pick('RISKY', 82, 'risky'), pick('LATER', 70, 'wait'), pick('GOOD', 61, 'enter'), pick('ALSO', 58, 'enter')] });
+  assert.deepEqual([a.kind, a.pick.title, a.tone, a.href], ['trade', 'GOOD', 'go', '#/meme/GOOD']);
+  // A server from before the recommendations sends a score alone.
+  assert.equal(nextAction({ picks: [pick('OLD', 71)] }).pick?.title, 'OLD');
+  assert.equal(nextAction({ picks: [pick('OLD', 54)] }).kind, 'wait');
+  assert.equal(nextAction({ picks: [pick('ODD', 54, 'toString')] }).kind, 'wait', 'an unknown word is no recommendation: the score decides');
+});
+
+test('else wait, and name the closest', () => {
+  const a = nextAction({ picks: [pick('NEAR', 54, 'wait'), pick('FAR', 20, 'wait')] });
+  assert.deepEqual([a.kind, a.tone, a.closest.title], ['wait', 'wait', 'NEAR']);
+  assert.deepEqual([nextAction().kind, nextAction().closest], ['wait', null]);
+});
+
+// A launch six minutes old that passed everything and came back from its high.
+function launch(over = {}) {
+  const l = {
+    mint: 'GdCat11111111111111111111111111111111111pump', symbol: 'GCAT', seen: 'created', createdAt: NOW - 6 * MIN, creatorCount: 1, cloneCount: 0, migrated: false,
+    metaStatus: 'ok', meta: { twitter: 'https://x.com/goodcat', telegram: 'https://t.me/goodcat', website: 'https://good.cat' }, devBuyTokens: 20_000_000,
+    forensics: { bundlePct: 2, sniperPct: 3, top10Pct: 20, devSold: false, devBoughtPct: 2, partial: false, bundlePartial: false, sniperPartial: false, checkedAt: NOW },
+  };
+  [1, 3, 4, 2.2, 1.9, 2.1].forEach((p, i, all) => {
+    const at = NOW - (all.length - 1 - i) * 30_000;
+    l.market = { priceUsd: p, buysM5: 60, sellsM5: 20, volM5: 9000, mcapUsd: 40_000, chgM5: 12, links: [], at };
+    noteTrace(l, at);
   });
-  assert.equal(a.kind, 'perp');
-  assert.equal(a.coin, 'SOL');
-  assert.equal(a.side, 'long');
-  assert.equal(a.href, '#/perp/SOL');
-  const none = nextAction({
-    perps: [perp('X', 'weak'), perp('Y', 'strong', { signal: { status: 'stopped', side: 'long' } }), perp('Z', 'strong', { plan: null })], now: NOW,
-  });
-  assert.equal(none.kind, 'wait');
-});
+  Object.assign(l, over);
+  return Object.assign(l, scoreLaunch(l, { now: NOW }));
+}
+const decided = (l) => nextAction({ picks: [launchPick(l, NOW)].filter(Boolean) }).kind;
 
-test('a launch only when it is early, unflagged and passed every safety item', () => {
-  assert.equal(launchReady(goodLaunch(), NOW), true);
-  assert.equal(launchReady(goodLaunch({ forensics: { ...goodLaunch().forensics, partial: true } }), NOW), false, 'a partial read is not a pass');
-  assert.equal(launchReady(goodLaunch({ flags: [{ level: 'warn', text: 'chase' }] }), NOW), false);
-  assert.equal(launchReady(goodLaunch({ migrated: true, stage: 'migrated' }), NOW), false);
-  assert.equal(launchReady(goodLaunch({ createdAt: NOW - LAUNCH_FRESH_MS - 1 }), NOW), false);
-  assert.equal(launchReady(goodLaunch({ verdict: 'watch' }), NOW), false);
-  assert.equal(launchReady(goodLaunch({ devBuyTokens: 120_000_000 }), NOW), false, 'a failed safety item');
-  const a = nextAction({ launches: [goodLaunch({ score: 75, symbol: 'LOW' }), goodLaunch()], now: NOW });
-  assert.equal(a.kind, 'launch');
-  assert.equal(a.symbol, 'GCAT');
-  assert.equal(a.score, 82);
-  assert.equal(a.href, `#/launch/${goodLaunch().mint}`);
-});
-
-test('then a meme that passed the safety screen, else wait with what was checked', () => {
-  const memes = [{ mint: 'M1', symbol: 'AAA', screen: { level: 'caution' } }, { mint: 'M2', symbol: 'BBB', screen: { level: 'passed' } }];
-  const a = nextAction({ memes, now: NOW });
-  assert.equal(a.kind, 'meme');
-  assert.equal(a.mint, 'M2');
-  assert.equal(a.symbol, 'BBB');
-  assert.equal(a.href, '#/meme/M2');
-  const w = nextAction({ perps: [perp('X', 'weak')], launches: [goodLaunch({ verdict: 'weak' })], memes: [{ mint: 'M1', screen: { level: 'incomplete' } }], now: NOW });
-  assert.equal(w.kind, 'wait');
-  assert.equal(w.tone, 'wait');
-  assert.deepEqual(w.counts, { perps: 1, launches: 1, memes: 1 });
-});
-
-test('among memes that passed, one in its entry zone beats one that is flying, and a broken chart is skipped', () => {
-  const memes = [
-    { mint: 'A', symbol: 'FLY', screen: { level: 'passed' }, plan: { stage: 'chasing' } },
-    { mint: 'B', symbol: 'BRK', screen: { level: 'passed' }, plan: { stage: 'broken' } },
-    { mint: 'C', symbol: 'ZON', screen: { level: 'passed' }, plan: { stage: 'zone' } },
-  ];
-  assert.equal(nextAction({ memes, now: NOW }).mint, 'C');
-  assert.equal(nextAction({ memes: memes.slice(0, 2), now: NOW }).mint, 'A');
-  assert.equal(nextAction({ memes: [memes[1]], now: NOW }).kind, 'wait');
+test('a launch is the decision only when it is early, unflagged and passed every item', () => {
+  const fz = launch().forensics;
+  assert.equal(decided(launch()), 'trade');
+  assert.equal(decided(launch({ forensics: { ...fz, partial: true, bundlePartial: true, sniperPartial: true } })), 'wait', 'a partial read is not a pass');
+  assert.equal(decided(launch({ forensics: null })), 'wait', 'nor is no read at all');
+  assert.equal(decided(launch({ devBuyTokens: 120_000_000 })), 'wait', 'a failed item');
+  assert.equal(decided(launch({ symbol: 'BONK' })), 'wait', 'a flagged one');
+  assert.equal(decided(launch({ migrated: true })), 'wait', 'no longer early');
+  assert.equal(decided(launch({ createdAt: NOW - LAUNCH_PICK_MS - 1 })), 'wait', 'too old to be news');
 });
 
 test('the whole-market numbers are read and checked', () => {
