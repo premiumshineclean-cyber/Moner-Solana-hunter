@@ -339,3 +339,19 @@ test('a coin on a death earns no points and no alert', async () => {
   assert.equal(l.trend, undefined);
   assert.equal(w.sent.length, before);
 });
+
+test('a meme is named by its quotation marks, not by an apostrophe', () => {
+  const rss = (t) => `<rss><channel><item><title>${t}</title><link>https://knowyourmeme.com/memes/x</link></item></channel></rss>`;
+  const name = (t) => N.itemsFromKym(rss(t), Date.now())[0].title;
+  assert.equal(name("Melania Trump's Quote 'I Will Read The Book Now' From Her Reading Of 'Santa Mouse' Sparks Wave Of Memes Online"), 'I Will Read The Book Now');
+  assert.equal(name("The 'I Want a Burger Hehe' Meme Explained"), 'I Want a Burger Hehe');
+  assert.equal(name("Why 'Don't Tap The Glass' Is Everywhere"), "Don't Tap The Glass");
+  assert.equal(name('What Is \u201cGroup 7\u201d? The Trend Explained'), 'Group 7');
+  assert.equal(name("A Farmer's Cow and a Baker's Cat"), "A Farmer's Cow and a Baker's Cat", 'no quotation, so the whole headline');
+});
+
+test('what people look up about a thing is not a story of its own', () => {
+  const terms = (title) => [...N.itemTerms({ title, src: 'gtrends', phrase: true })];
+  for (const t of ['money purchase', 'prize money', 'payment dates', 'server status', 'funding']) assert.deepEqual(terms(t), [], t);
+  assert.ok(terms('xbox server status').includes('xbox server status'), 'the search itself still counts');
+});

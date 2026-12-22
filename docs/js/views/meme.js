@@ -4,7 +4,7 @@ import { db, addWatch, addJournal, setManual } from '../store.js';
 import { memeSettings, scoring } from '../state.js';
 import { analyzeToken, judgeRows } from '../engines/memes.js';
 import { memePlan } from '../engines/memePlan.js';
-import { withManual } from '../engines/facts.js';
+import { withManual, val } from '../engines/facts.js';
 import { serverContext } from '../data/server.js';
 import { screenAr, FIELD_AR, REQUIRED } from '../engines/memeSafety.js';
 import { memeChart } from '../ui/chart.js';
@@ -245,7 +245,7 @@ export const submits = {
 // The bundles and snipers of a coin's first blocks. A coin with too many trades
 // to page back through its own history still gives its creation block, and the
 // bundle with it, through its bonding curve.
-async function readChain(mint) {
+async function readChain(mint, createdAt) {
   const rpcUrl = db.settings.rpcUrl;
   const r1 = (x) => Math.round(x * 10) / 10;
   const ok = (bought, now, extra, text) => ({ onchain: { bundled: r1(Number.isFinite(now) ? now : bought), bundleBought: r1(bought), snipers: NaN, at: Date.now(), ...extra }, kind: 'ok', text: `من السلسلة: البنادل اشترت ${r1(bought)}% بأول بلوك${now < bought ? ` وضل معها ${r1(now)}%` : ''}، ${text}` });
@@ -254,7 +254,7 @@ async function readChain(mint) {
     const seen = !(r.sniperPartial ?? r.partial);
     return ok(r.bundlePct, r.bundleNowPct, { snipers: seen ? r1(r.sniperPct) : NaN, ...(typeof r.devSold === 'boolean' ? { devSold: r.devSold } : {}) }, `${seen ? `والقنّاصين ${r1(r.sniperPct)}%` : 'والقنّاصين ما انقرأوا كلهم'}${r.mayhem ? ' (عملة Mayhem: من المليار العام)' : ''}`);
   }
-  const b = await firstBlock(mint, { rpcUrl });
+  const b = await firstBlock(mint, { rpcUrl, createdAt, background: false });
   if (b.tooMany) return { kind: 'warn', text: `العملة فيها أكثر من ${b.txCount} عملية: قديمة كثير لهالفحص` };
   if (b.error) return { kind: 'err', text: b.error };
   // A reading that missed part of the block can hide a bundle, never invent one.
@@ -269,7 +269,7 @@ export const actions = {
     v.onchainBusy = true;
     rerender();
     try {
-      const got = await readChain(d.mint);
+      const got = await readChain(d.mint, val(d.facts, 'createdAt'));
       toast(got.text, got.kind);
       if (got.onchain) {
         readings.set(d.mint, got.onchain);

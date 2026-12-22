@@ -11,6 +11,13 @@ const num = (x) => (x === null || x === undefined || x === '' ? NaN : Number(x))
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
 const posOr = (x, fb) => (x > 0 ? x : fb);
 
+// When a coin began, by the earliest source that says: a graduated coin's pool is
+// younger than the coin. NaN when none does.
+export function launchedAt({ pair, jup, gecko } = {}, now = Date.now()) {
+  const at = [num(pair?.pairCreatedAt), Date.parse(jup?.firstPool?.createdAt || ''), Date.parse(gecko?.pool_created_at || '')].filter((x) => x > 0 && x <= now);
+  return at.length ? Math.min(...at) : NaN;
+}
+
 // The liquidity lock from RugCheck: how much is locked or burned, and when the
 // first large part of it opens. Tokens burned have no unlock date. The locker
 // list is read loosely; a date that makes no sense counts as unknown.
@@ -157,8 +164,8 @@ export function buildFacts({ pair = null, jup = null, rug = null, gecko = null, 
   F.snipers = onchain && fin(onchain.snipers) ? fact(onchain.snipers, 'chain', onchain.at ?? now, 'fixed') : null;
 
   // --- age
-  const born = [num(pair?.pairCreatedAt), Date.parse(jup?.firstPool?.createdAt || ''), Date.parse(gecko?.pool_created_at || '')].filter((x) => x > 0 && x <= now);
-  F.createdAt = born.length ? fact(Math.min(...born), pair?.pairCreatedAt ? 'dexscreener' : 'jupiter', now, 'fixed') : null;
+  const born = launchedAt({ pair, jup, gecko }, now);
+  F.createdAt = born > 0 ? fact(born, pair?.pairCreatedAt ? 'dexscreener' : 'jupiter', now, 'fixed') : null;
 
   const out = { curve, at: now };
   for (const [k, f] of Object.entries(F)) if (isKnown(f)) out[k] = f;

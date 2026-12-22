@@ -18,7 +18,7 @@ import { buildPicks, comparePicks, launchPick } from '../docs/js/engines/picks.j
 import { analyzeToken, judgeRows } from '../docs/js/engines/memes.js';
 import { createOutcomes } from '../docs/js/engines/outcomes.js';
 import { sourceReport } from '../docs/js/engines/quality.js';
-import { val } from '../docs/js/engines/facts.js';
+import { val, launchedAt } from '../docs/js/engines/facts.js';
 import { strategyBoard } from '../docs/js/engines/scoreboard.js';
 import { statsR } from '../docs/js/ta/backtest.js';
 import { strategyById } from '../docs/js/ta/strategies.js';
@@ -387,7 +387,10 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
   // What a scan needs from the hunter (monitor/scan.mjs).
   const scanHooks = () => ({
     context: () => ({ hot: hotAll, weights: outcomes.weights(), paperByStrategy: paperByStrategy() }),
-    enrich: bundles ? (rows) => bundles.fill(rows.map((r) => r.mint)) : null,
+    enrich: bundles ? (rows) => {
+      const born = new Map(rows.map((r) => [r.mint, launchedAt(r)]));
+      return bundles.fill([...born.keys()], { born: (m) => born.get(m) });
+    } : null,
     digest: () => say.digestLines(snapshot()),
   });
 

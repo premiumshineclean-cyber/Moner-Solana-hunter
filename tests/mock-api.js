@@ -346,6 +346,10 @@
         return ok([]);
       }
       case 'getTransaction': return ok(launchTx(a0));
+      // Slots of 0.4 s, up to now.
+      case 'getSlot': return ok(Math.floor(Date.now() / 400));
+      case 'getBlockTime': return ok(Math.floor(a0 * 0.4));
+      case 'getBlock': return ok({ blockTime: Math.floor(a0 * 0.4), signatures: [`slot-${a0}`] });
       case 'getTokenSupply': return ok({ context: { slot: 1 }, value: { amount: '1000000000000000', decimals: 6, uiAmount: 1e9, uiAmountString: '1000000000' } });
       case 'getTokenLargestAccounts': return ok({ value: LAUNCH[a0] ? launchHolders(LAUNCH[a0]) : [] });
       case 'getMultipleAccounts': return ok({ value: (a0 || []).map((addr) => {

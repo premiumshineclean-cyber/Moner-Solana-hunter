@@ -125,7 +125,9 @@ clashes tension tensions pressure crisis scandal anger angry sideline headquarte
 consumer consumers citizen citizens resident residents population audience audiences visitor visitors passenger passengers interview interviews
 statement statements announcement announcements conference event events ceremony anniversary document documents seat seats term terms district
 districts province provinces illegal legal criminal criminals civil federal regional rural urban domestic foreign overseas unauthorised
-unauthorized safety secure secured alignment misalignment refund refunds closure closures`.split(/\s+/));
+unauthorized safety secure secured alignment misalignment refund refunds closure closures
+status server servers purchase purchases prize prizes payment payments payout date dates funding fund funds funded
+self pension benefit benefits apply deadline quote quotes`.split(/\s+/));
 
 // A first name alone is noise ("ben", "pedro"); the full name is the trend.
 export const FIRST_NAMES = new Set(`john robert michael david james william richard joseph thomas charles chris christopher daniel matthew anthony mark
@@ -356,10 +358,11 @@ export function itemsFromBluesky(json, now) {
     }));
 }
 
-// Know Your Meme's news: a headline there names the meme in quotation marks.
+// Know Your Meme's news: a headline there names the meme in quotation marks. An
+// apostrophe inside a word ("Trump's", "Don't") opens and closes nothing.
 export function itemsFromKym(xml, now) {
   return parseRss(xml).slice(0, 40).map((x) => {
-    const quoted = x.title.match(/["\u201c\u2018']([^"\u201d\u2019']{3,40})["\u201d\u2019']/);
+    const quoted = x.title.match(/(?:^|[\s([])["\u201c\u2018']([^"\u201c\u201d]{3,40}?)["\u201d\u2019'](?![\p{L}\p{N}])/u);
     return {
       src: 'kym', title: quoted ? quoted[1] : x.title, headline: x.title, url: safeLink(x.link),
       at: Number.isFinite(x.at) ? x.at : now, w: SRC_W.kym, ...(quoted ? { phrase: true } : {}),

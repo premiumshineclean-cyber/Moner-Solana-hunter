@@ -67,6 +67,9 @@ export const FIELD_AR = {
   copied_branding: 'هوية منسوخة (استنساخ)',
 };
 
+// A field's name inside a sentence, without the unit its label ends with.
+export const fieldName = (label) => String(label).replace(/\s*[%$]$/, '');
+
 const VERDICTS = {
   AVOID: ['avoid', 'تجنّبها'],
   'INCOMPLETE - check the unknown fields before deciding': ['incomplete', 'ناقصة — افحص الحقول المجهولة قبل أي قرار'],

@@ -190,7 +190,8 @@ def main():
         page.wait_for_timeout(200)
         check("manual entry adds a warning", "القنّاصون" in page.inner_text("main"))
         page.click("text=املأ البنادل والقنّاصين من السلسلة")
-        page.wait_for_timeout(600)
+        # It looks for the block the coin launched in before it answers.
+        page.wait_for_selector("text=ما لقينا عمليات", timeout=15000)
         check("on-chain check answers", "ما لقينا عمليات" in page.inner_text("body"))
         page.click("text=راقب العملة")
 

@@ -2,6 +2,7 @@
 // creation (dev buy, creator history, name) and what arrives after it: the
 // token's metadata, DexScreener market data and the on-chain check of who
 // bought in the first blocks. Pure: no network and no clock; time comes in.
+import { fieldName } from './memeSafety.js';
 
 // pump.fun bonding curve, approximate: tokens leave the curve until about
 // 793M of the 1B supply are sold, then the token graduates (about 410 SOL of
@@ -372,6 +373,15 @@ export function feePayer(tx) {
 }
 
 // Change of each owner's balance of `mint` in one parsed transaction.
+// Whether this transaction launched the coin: nobody held it before, and a
+// program's account (the bonding curve, a launchpad's vault) took its supply. A
+// coin whose maker minted it to a wallet, long before its pool, has no such
+// block, and neither does a history that starts in the middle.
+export function isLaunch(tx, mint) {
+  const of = (list) => (list || []).filter((b) => b?.mint === mint);
+  return !of(tx?.meta?.preTokenBalances).length && of(tx?.meta?.postTokenBalances).some((b) => programAccount(b.owner));
+}
+
 export function tokenDeltas(tx, mint) {
   const meta = tx?.meta;
   const out = new Map();
@@ -595,7 +605,7 @@ export function scoreLaunch(l, { now, minScore = 70 } = {}) {
   if (sf?.level) {
     const two = (xs) => (xs || []).filter(Boolean).slice(0, 2).join(' ');
     if (sf.level === 'avoid') { s -= 30; add('danger', `فشلت في الفحص الأمني: ${two(sf.ar?.hard_red_flags)}`); } else if (sf.level === 'caution') { s -= 8; add('warn', `الفحص الأمني نبّه: ${two(sf.ar?.warnings)} ادخل بحجم صغير بس.`); } else if (sf.level === 'incomplete') {
-      add('info', `الفحص الأمني ناقص: ما عرفنا ${(sf.ar?.unknown_required || []).slice(0, 3).join('، ')}`);
+      add('info', `الفحص الأمني ناقص: ما عرفنا ${(sf.ar?.unknown_required || []).slice(0, 3).map(fieldName).join('، ')}`);
     } else if (sf.level === 'passed') { s += 6; add('good', 'اجتازت الفحص الأمني (RugCheck)'); }
   }
 

@@ -1,0 +1,160 @@
+// The block a coin was launched in, read long after: jumping to its launch
+// time, refusing a history that is cut, and the server's book of readings.
+import './mock-api.js';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setFetch } from '../docs/js/data/http.js';
+import { firstBlock, launchForensics, rpcClient, resetRpcPreference } from '../docs/js/data/chain.js';
+import { isLaunch } from '../docs/js/engines/radar.js';
+import { launchedAt } from '../docs/js/engines/facts.js';
+import { fieldName } from '../docs/js/engines/memeSafety.js';
+import { createBundleBook, BUNDLE } from '../monitor/bundles.mjs';
+import { createHunter } from '../monitor/hunter.mjs';
+
+const HOUR = 3_600_000;
+const RPC = 'https://rpc.example/';
+const good = globalThis.MOCK_LAUNCHES.find((x) => x.key === 'good');
+const base = globalThis.createMockFetch();
+const answer = (b, body) => new Response(JSON.stringify({ jsonrpc: '2.0', id: b.id, ...body }), { status: 200 });
+
+// A coin launched `launch` ms ago with `trades` trades since, on a chain whose
+// slots do not last the 400 ms the search starts from.
+function chainOf({ launch = 30 * HOUR, trades = 14_000, pace = 368, cut = 0, skipped = () => false, birth = null } = {}) {
+  const now = Date.now();
+  const TIP = 400_000_000;
+  const born = TIP - Math.round(launch / pace);
+  const all = [];
+  for (let i = trades; i > 0; i--) all.push({ signature: `t${i}`, slot: born + i * 3, err: null });
+  for (const s of [...good.bundle.map((_, i) => `good-b${i}`).reverse(), 'good-create']) all.push({ signature: s, slot: born, err: null });
+  const list = cut ? all.slice(0, -cut) : all;
+  const calls = [];
+  const fetch = async (url, init) => {
+    const b = init?.body ? JSON.parse(init.body) : null;
+    if (!b?.method) return base(url, init);
+    calls.push(b.method);
+    const [a0, a1] = b.params;
+    if (b.method === 'getSlot') return answer(b, { result: TIP });
+    if (b.method === 'getBlockTime') return skipped(a0) ? answer(b, { error: { code: -32007, message: 'skipped' } }) : answer(b, { result: Math.floor((now - (TIP - a0) * pace) / 1000) });
+    if (b.method === 'getBlock') return answer(b, { result: { blockTime: 1, signatures: [`v${a0}`, `w${a0}`] } });
+    if (b.method === 'getSignaturesForAddress') {
+      const v = /^v(\d+)$/.exec(a1.before || '');
+      const from = v ? list.findIndex((s) => s.slot < Number(v[1])) : a1.before ? list.findIndex((s) => s.signature === a1.before) + 1 : 0;
+      return answer(b, { result: from < 0 ? [] : list.slice(from, from + a1.limit) });
+    }
+    if (b.method === 'getTransaction' && birth && a0 === 'good-create') return answer(b, { result: birth });
+    if (b.method === 'getTransaction' && /^t\d+$/.test(a0)) return base(url, { ...init, body: JSON.stringify({ ...b, params: ['good-n1', a1] }) });
+    return base(url, init);
+  };
+  return { fetch, calls, createdAt: now - launch };
+}
+const reading = async (chain, opts) => {
+  setFetch(chain.fetch);
+  try { return await firstBlock(good.mint, { rpcUrl: RPC, retryMs: 1, ...opts }); } finally { setFetch(globalThis.createMockFetch()); }
+};
+
+test('a busy coin is read from its launch time, not given up on', async () => {
+  const c = chainOf({ skipped: (slot) => slot % 2 === 1 });
+  assert.equal((await reading(c, {})).tooMany, true, 'from now, its launch is more than 12 pages back');
+  c.calls.length = 0;
+  const r = await reading(c, { createdAt: c.createdAt });
+  assert.equal(r.error, undefined);
+  assert.ok(Math.abs(r.bundlePct - 2.5) < 1e-9 && Math.abs(r.bundleNowPct - 1.25) < 1e-9, `${r.bundlePct} / ${r.bundleNowPct}`);
+  assert.equal(r.partial, false);
+  assert.equal(c.calls.filter((m) => m === 'getSignaturesForAddress').length, 1);
+  assert.ok(c.calls.length <= 18, `${c.calls.length} calls`);
+});
+
+test('a wrong launch time costs a few reads, never a wrong answer', async () => {
+  const c = chainOf({ trades: 500 });
+  const early = await reading(c, { createdAt: c.createdAt - 5 * HOUR });
+  assert.ok(Math.abs(early.bundlePct - 2.5) < 1e-9, 'nothing is older than that block, so it reads from now');
+  const late = await reading(c, { createdAt: c.createdAt + 2 * HOUR });
+  assert.ok(Math.abs(late.bundlePct - 2.5) < 1e-9, 'a graduation time only starts a little later');
+});
+
+test('a history that starts in the middle is not a clean launch', async () => {
+  const c = chainOf({ trades: 500, cut: good.bundle.length + 1 });
+  const r = await reading(c, {});
+  assert.equal(r.bundlePct, undefined);
+  assert.equal(r.why, 'not the launch');
+  setFetch(c.fetch);
+  try {
+    assert.match((await launchForensics(good.mint, { rpcUrl: RPC, retryMs: 1 })).error, /مش إطلاق/);
+  } finally { setFetch(globalThis.createMockFetch()); }
+});
+
+test('a coin minted to a wallet before it had a pool has no launch block to judge', async () => {
+  const bal = (owner, amount) => ({ mint: good.mint, owner, uiTokenAmount: { uiAmount: amount, uiAmountString: String(amount), decimals: 6, amount: String(amount * 1e6) } });
+  const birth = { transaction: { message: { accountKeys: [{ pubkey: good.dev, signer: true }] } }, meta: { err: null, preTokenBalances: [], postTokenBalances: [bal(good.dev, 1e9)] } };
+  assert.equal(isLaunch(birth, good.mint), false);
+  assert.equal((await reading(chainOf({ trades: 20, birth }), {})).why, 'not the launch');
+});
+
+test('history is asked of the node that keeps it, unless that one refuses', async () => {
+  resetRpcPreference();
+  const asked = [];
+  let status = 429;
+  setFetch(async (url, init) => {
+    const b = JSON.parse(init.body);
+    const own = url.includes('mainnet-beta');
+    asked.push(own ? 'solana' : 'other');
+    return own && (b.method === 'getSlot' || status === 403) ? new Response('{}', { status }) : answer(b, { result: 7 });
+  });
+  try {
+    const rpc = rpcClient();
+    await rpc('getSlot', []);
+    await rpc('getBalance', []);
+    await rpc('getBlockTime', [1], { archive: true });
+    assert.deepEqual(asked.splice(0), ['solana', 'other', 'other', 'solana']);
+    status = 403;
+    await rpc('getBlockTime', [1], { archive: true });
+    await rpc('getBlockTime', [2], { archive: true });
+    assert.deepEqual(asked, ['solana', 'other', 'other'], 'a refusal is remembered');
+  } finally {
+    resetRpcPreference();
+    setFetch(globalThis.createMockFetch());
+  }
+});
+
+test('the book drops what an older reader wrote and says why a reading failed', async () => {
+  let t = Date.now();
+  const file = join(mkdtempSync(join(tmpdir(), 'book-')), 'bundles.json');
+  writeFileSync(file, JSON.stringify({ old: { bought: 0, now: 0, accounts: [], at: t }, lost: { failAt: t, tooMany: true } }));
+  const lines = [];
+  const asked = [];
+  const read = async (mint, o) => {
+    asked.push(`${mint} ${o.createdAt > 0}`);
+    return mint === 'busy' && !(o.createdAt > 0) ? { tooMany: true } : mint === 'cut' ? { error: 'x', why: 'not the launch' } : { bundlePct: 3, bundleNowPct: 1, accounts: ['a'], supply: 100, partial: false };
+  };
+  const book = createBundleBook({ file, now: () => t, read, held: async () => 1, log: { log: (x) => lines.push(x), warn() {} } });
+  assert.equal(book.facts('old'), null, 'a reading made before the launch check');
+  assert.deepEqual(book.recent(t), {});
+  await book.fill(['old', 'lost', 'busy', 'cut']);
+  assert.deepEqual(asked.splice(0), ['old false', 'lost false', 'busy false', 'cut false'], 'an old failure is tried again at once');
+  assert.equal(lines[0], 'first blocks: 2 read, 0 refreshed, 2 failed (too many trades 1, not the launch 1)');
+  t += 60_000;
+  await book.fill(['busy', 'cut'], { born: () => t - HOUR });
+  assert.deepEqual(asked, ['busy true'], 'its launch time is worth another try; a cut history waits');
+  assert.equal(book.facts('busy').bundled, 1);
+  assert.equal(BUNDLE.reader, 2);
+});
+
+test('the scan tells the book when each coin launched, by the earliest source', async () => {
+  const now = Date.now();
+  assert.equal(launchedAt({ pair: { pairCreatedAt: now - HOUR }, jup: { firstPool: { createdAt: new Date(now - 9 * HOUR).toISOString() } } }, now), now - 9 * HOUR);
+  assert.ok(Number.isNaN(launchedAt({ pair: { pairCreatedAt: now + HOUR } }, now)), 'a time still to come is no launch');
+  const seen = [];
+  const bundles = { fill: async (mints, { born }) => { seen.push(...mints.map((m) => [m, born(m)])); return new Map(); }, recent: () => ({}), facts: () => null, save() {} };
+  const hunter = createHunter({ bundles, feeds: [] });
+  await hunter.scanHooks().enrich([{ mint: 'M1', pair: { pairCreatedAt: now - HOUR } }]);
+  assert.deepEqual(seen, [['M1', now - HOUR]]);
+});
+
+test('a missing field is named without the unit of its label', () => {
+  assert.equal(fieldName('المحافظ المجمّعة (Bundles) %'), 'المحافظ المجمّعة (Bundles)');
+  assert.equal(fieldName('السيولة $'), 'السيولة');
+  assert.equal(fieldName('عدد الحاملين'), 'عدد الحاملين');
+});

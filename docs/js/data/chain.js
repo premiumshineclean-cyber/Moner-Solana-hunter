@@ -2,13 +2,14 @@
 // what its developer and largest holders hold, and what a followed wallet just
 // bought. Read only: nothing here signs or sends a transaction.
 import { fetchJSON } from './http.js';
-import { forensicsFromChain, feePayer, walletDeltas, tokenAmount, isAddress, isOnCurve, base58Bytes, PUMP, SNIPE_SLOTS } from '../engines/radar.js';
+import { forensicsFromChain, isLaunch, feePayer, walletDeltas, tokenAmount, isAddress, isOnCurve, base58Bytes, PUMP, SNIPE_SLOTS } from '../engines/radar.js';
 
 export const PUBLIC_RPC = 'https://api.mainnet-beta.solana.com';
 // Free public endpoints, tried in order. Solana's own refuses some networks
 // (403) and limits busy ones (429); PublicNode answers browsers without a key.
 export const PUBLIC_RPCS = [PUBLIC_RPC, 'https://solana-rpc.publicnode.com'];
 let preferred = 0; // the public endpoint that answered last
+let refusedAt = 0; // when Solana's own last refused this network
 const STABLE = new Set([
   'So11111111111111111111111111111111111111112',
   'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
@@ -38,8 +39,9 @@ const BAD_REQUEST = new Set([-32600, -32601, -32602, -32700]);
 // otherwise it moves to the next public endpoint when one refuses, is busy,
 // cannot be reached or answers that it cannot serve this (a node that is behind
 // or keeps no old transactions), and keeps using the one that answered. With
-// `orNull`, a null answer is also asked of the next endpoint. `background`
-// reads have their own, slower pace.
+// `orNull`, a null answer is also asked of the next endpoint. Only Solana's own
+// keeps the whole history, so an `archive` question goes there first, unless it
+// refused this network lately. `background` reads have their own, slower pace.
 export function rpcClient(rpcUrl = '', { background = false } = {}) {
   const custom = typeof rpcUrl === 'string' && /^https:\/\//i.test(rpcUrl.trim()) ? rpcUrl.trim() : '';
   let id = 0;
@@ -49,22 +51,23 @@ export function rpcClient(rpcUrl = '', { background = false } = {}) {
     if (r?.error) throw Object.assign(new Error(`RPC ${method}: ${r.error.message || r.error.code}`), { rpcError: true, code: Number(r.error.code) });
     return r?.result;
   };
-  return async (method, params, { orNull = false } = {}) => {
+  return async (method, params, { orNull = false, archive = false } = {}) => {
     if (custom) {
       try { return await call(custom, method, params, 2); } catch (e) { throw e.rpcError ? e : rpcFailure(e, true); }
     }
     let last = null;
     let empty = false;
-    const from = preferred;
+    const from = archive && Date.now() - refusedAt > 30 * 60_000 ? 0 : preferred;
     for (let k = 0; k < PUBLIC_RPCS.length; k++) {
       const i = (from + k) % PUBLIC_RPCS.length;
       try {
         const out = await call(PUBLIC_RPCS[i], method, params, k === PUBLIC_RPCS.length - 1 ? 2 : 0);
         if (orNull && (out === null || out === undefined)) { empty = true; continue; }
-        preferred = i;
+        if (!archive) preferred = i;
         return out;
       } catch (e) {
         if (e.rpcError && BAD_REQUEST.has(e.code)) throw e;
+        if (i === 0 && (e.status === 401 || e.status === 403)) refusedAt = Date.now();
         last = e;
       }
     }
@@ -72,7 +75,7 @@ export function rpcClient(rpcUrl = '', { background = false } = {}) {
     throw last?.rpcError ? last : rpcFailure(last, false);
   };
 }
-export const resetRpcPreference = () => { preferred = 0; };
+export const resetRpcPreference = () => { preferred = 0; refusedAt = 0; };
 
 // --- the bonding curve's address ----------------------------------------------
 
@@ -185,7 +188,9 @@ export async function launchForensics(mint, { dev = '', curve = '', migrated = f
       try { txs[s.signature] = await rpc('getTransaction', [s.signature, TX_OPTS], { orNull: true }); } catch { /* counted as missing */ }
     }
   }
-  const devAddr = dev || feePayer(txs[early[0]?.signature]);
+  const launch = txs[early[0]?.signature];
+  if (launch && !isLaunch(launch, mint)) return { ...NOT_LAUNCH, checkedAt: now() };
+  const devAddr = dev || feePayer(launch);
   let devBalance = NaN;
   if (devAddr) {
     try {
@@ -233,42 +238,94 @@ export async function heldNow(mint, accounts, rpc = rpcClient()) {
   } catch { return null; }
 }
 
-// Who bought in the very block a coin was created in, and what they still hold,
-// for a coin that has been trading for a while. Read through its bonding curve
-// when it came from pump.fun, else through the coin itself, and only what this
-// one question needs. { tooMany } when its creation is too many pages back.
-export async function firstBlock(mint, { rpcUrl = '', pages = 12, maxTx = 24, retryMs = 1500, now = Date.now } = {}) {
-  if (!isAddress(mint)) throw new Error('عنوان العملة غير صالح');
-  const rpc = rpcClient(rpcUrl, { background: true });
-  const curve = await pumpCurve(mint);
-  const address = curve || mint;
+const NOT_LAUNCH = { error: 'أول عملية لقيناها مش إطلاق العملة، فما بنعرف مين اشترى معه', why: 'not the launch' };
+const SLOT_MS = 400;
+
+// A signature from a block a few minutes after `atMs`. History can be paged from
+// any signature, so a busy coin's launch is then one page away instead of dozens.
+// Slots have no fixed length: each guess measures the pace for the next one.
+// Null when that time is too recent or the node does not say.
+async function signatureAfter(atMs, rpc, now) {
+  const target = atMs + 3 * 60_000;
+  let from = { slot: await rpc('getSlot', [{ commitment: 'confirmed' }]), at: now() };
+  if (!(from.slot > 0) || !(target < from.at)) return null;
+  let pace = SLOT_MS;
+  for (let k = 0; k < 6; k++) {
+    let slot = Math.max(1, from.slot - Math.round((from.at - target) / pace));
+    let at = NaN;
+    // A skipped slot has no time: the next one is asked.
+    for (let skip = 0; skip < 4 && !(at > 0); skip++) {
+      if (skip) slot += 1;
+      try { at = 1000 * Number(await rpc('getBlockTime', [slot], { archive: true })); } catch { /* skipped */ }
+    }
+    if (!(at > 0)) return null;
+    if (at >= atMs + 60_000 && at <= atMs + 6 * 60_000) {
+      const block = await rpc('getBlock', [slot, { transactionDetails: 'signatures', rewards: false, maxSupportedTransactionVersion: 0, commitment: 'confirmed' }], { archive: true });
+      const signature = block?.signatures?.[0];
+      return signature ? { signature, slot } : null;
+    }
+    const moved = from.slot - slot;
+    if (Math.abs(moved) > 1000) pace = Math.min(1000, Math.max(100, (from.at - at) / moved));
+    from = { slot, at };
+  }
+  return null;
+}
+
+// The oldest slot of an address's history, paging back from `before`, or from
+// now. `reached` is false when the pages ran out first.
+async function oldestSlot(address, rpc, { pages, before = '' }) {
   let first = [];
-  let before;
-  let reached = false;
   let seen = 0;
-  for (let p = 0; p < pages && !reached; p++) {
-    const page = await rpc('getSignaturesForAddress', [address, before ? { limit: 1000, before, commitment: 'confirmed' } : { limit: 1000, commitment: 'confirmed' }]);
-    if (!Array.isArray(page) || !page.length) { reached = seen > 0; break; }
+  for (let p = 0; p < pages; p++) {
+    const page = await rpc('getSignaturesForAddress', [address, { limit: 1000, ...(before ? { before } : {}), commitment: 'confirmed' }], { archive: true });
+    if (!Array.isArray(page) || !page.length) return { first, seen, reached: true };
     seen += page.length;
     // Only the oldest slot read so far matters.
-    const ok = page.filter((s) => s && !s.err && Number.isFinite(s.slot));
-    const all = [...first, ...ok];
+    const all = [...first, ...page.filter((s) => s && !s.err && Number.isFinite(s.slot))];
     const slot = Math.min(...all.map((s) => s.slot));
     first = all.filter((s) => s.slot === slot);
+    if (page.length < 1000) return { first, seen, reached: true };
     before = page[page.length - 1].signature;
-    reached = page.length < 1000;
   }
+  return { first, seen, reached: false };
+}
+
+// Who bought in the very block a coin was created in, and what they still hold,
+// for a coin that has been trading for a while. Read through its bonding curve
+// (which stops trading at graduation) when it has one: only the first slot, the
+// one question needs. With `createdAt` it starts from a block just after that
+// time instead of from now. { tooMany } when the launch is too many pages back;
+// an error when the oldest transaction found is not the launch, because a node
+// that keeps no old history would otherwise read as a clean start.
+export async function firstBlock(mint, { rpcUrl = '', createdAt = NaN, background = true, pages = 12, maxTx = 24, retryMs = 1500, now = Date.now } = {}) {
+  if (!isAddress(mint)) throw new Error('عنوان العملة غير صالح');
+  const rpc = rpcClient(rpcUrl, { background });
+  const curve = await pumpCurve(mint);
+  const address = curve || mint;
+  let h = null;
+  if (createdAt > 0) {
+    const from = await signatureAfter(createdAt, rpc, now).catch(() => null);
+    if (from) h = await oldestSlot(address, rpc, { pages, before: from.signature });
+    // Nothing older than that block: the time was wrong, so read from now.
+    if (h && !(h.first.length && h.first[0].slot < from.slot)) h = null;
+  }
+  if (!h) h = await oldestSlot(address, rpc, { pages });
+  const { first, seen, reached } = h;
   if (seen && !reached) return { tooMany: true, txCount: seen, checkedAt: now() };
-  if (!first.length) return { error: 'ما لقينا عمليات لهاي العملة', checkedAt: now() };
+  if (!first.length) return { error: 'ما لقينا عمليات لهاي العملة', why: 'nothing on the chain', checkedAt: now() };
   const txs = {};
   for (let round = 0; round < 2; round++) {
     const left = first.slice(-maxTx).filter((s) => !txs[s.signature]);
     if (!left.length) break;
     if (round) await new Promise((r) => setTimeout(r, retryMs));
     for (const s of left) {
-      try { txs[s.signature] = await rpc('getTransaction', [s.signature, TX_OPTS], { orNull: true }); } catch { /* counted as missing */ }
+      try { txs[s.signature] = await rpc('getTransaction', [s.signature, TX_OPTS], { orNull: true, archive: true }); } catch { /* counted as missing */ }
     }
   }
+  // Newest first, so the launch itself is the last one.
+  const launch = txs[first[first.length - 1].signature];
+  if (!launch) return { error: 'ما قدرنا نقرأ عملية الإطلاق نفسها، جرّب بعد شوي', why: 'launch not read', checkedAt: now() };
+  if (!isLaunch(launch, mint)) return { ...NOT_LAUNCH, checkedAt: now() };
   let supply = PUMP.supply;
   try { supply = tokenAmount((await rpc('getTokenSupply', [mint]))?.value) || PUMP.supply; } catch { /* the pump.fun billion */ }
   const out = forensicsFromChain({ sigs: first, txs, mint, curve, supply });

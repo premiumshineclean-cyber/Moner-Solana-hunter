@@ -5,6 +5,7 @@
 // back, the levels to trade it at, and a separate explosive-potential figure.
 // Pure: facts, plan, market and clock come in; nothing here is a promise.
 import { val } from './facts.js';
+import { fieldName } from './memeSafety.js';
 import { FAMOUS_TICKERS, normKey } from './radar.js';
 import { confidenceCap, CONFIDENCE_AR, SOURCES } from './quality.js';
 import { regimeSpotPts } from './regime.js';
@@ -399,7 +400,7 @@ export function judgeMeme(m, { now = Date.now(), regime = null, weights = null, 
   const caps = [
     ...red.map((x) => ({ key: x.key, cap: x.cap, text: x.text })),
     sc ? { key: 'stage', cap: sc[0], text: sc[1], need: back } : null,
-    lvl === 'incomplete' ? { key: 'screen', cap: unknown.length > 1 ? 50 : 54, text: `الفحص ناقص: ما عرفنا ${unknown.slice(0, 2).join(' و')}`, need: 'كمّل الفحص من صفحة العملة، أو استنى السيرفر يقرأها من السلسلة' } : null,
+    lvl === 'incomplete' ? { key: 'screen', cap: unknown.length > 1 ? 50 : 54, text: `الفحص ناقص: ما عرفنا ${unknown.slice(0, 2).map(fieldName).join(' و')}`, need: 'كمّل الفحص من صفحة العملة، أو استنى السيرفر يقرأها من السلسلة' } : null,
     lvl === 'caution' && warns >= 3 ? { key: 'warns', cap: 54, text: `${warns} تحذيرات بالفحص الأمني`, need: 'في تحذيرات كتير لتكون صفقة نظيفة' } : null,
     copycat(m, now),
     cc < 100 ? { key: 'confidence', cap: cc, text: `الثقة بالبيانات ${conf.pct}% بس${conf.missing.length ? `: ناقص ${conf.missing.slice(0, 2).map((x) => x.ar).join(' و')}` : ''}`, need: 'استنى بيانات أكمل' } : null,
