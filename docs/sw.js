@@ -1,6 +1,6 @@
 // Service worker: keeps the app shell offline and opens the right screen when
 // a notification is tapped. Market data is never cached here (always live).
-const VERSION = 'moner-2026-12-22-6';
+const VERSION = 'moner-2026-12-22-7';
 const SHELL = [
   './',
   'index.html',

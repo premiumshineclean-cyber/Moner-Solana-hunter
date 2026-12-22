@@ -33,7 +33,7 @@ import { isAddress, shortAddr } from '../docs/js/engines/radar.js';
 import { setSocketFactory } from '../docs/js/data/pumpportal.js';
 import { setFetch, relaxLimits } from '../docs/js/data/http.js';
 import { dataDir, readJson, writeJson } from './store.mjs';
-import { createHunter, hunterLine } from './hunter.mjs';
+import { createHunter, hunterLine, HUNT } from './hunter.mjs';
 import { createBundleBook } from './bundles.mjs';
 import { createApi } from './api.mjs';
 import { createCommandBot } from './telegram.mjs';
@@ -216,6 +216,7 @@ async function run(argv) {
     await sleep(1500);
     hunter.onScan(await scanOnce(scanArgs, hunter.scanHooks()));
     await hunter.tick();
+    await hunter.priceTick();
     if (radar) {
       const st = radar.status();
       console.log(`radar: ${st.counts.create} launch(es), ${st.counts.migrate} migration(s), ${radar.alerts().length} alert(s)`);
@@ -242,6 +243,7 @@ async function run(argv) {
   startBot();
   if (!telegramToken()) console.warn('telegram: no token, so no bot and no alerts. Add TELEGRAM_BOT_TOKEN (from @BotFather) to this service\'s variables, deploy, then send the bot any message.');
   timers.push(setInterval(() => { hunter.tick().catch((e) => console.warn('hunter tick failed:', e.message)); }, TICK_MS));
+  timers.push(setInterval(() => { hunter.priceTick().catch((e) => console.warn('price check failed:', e.message)); }, HUNT.priceEveryMs));
   timers.push(setInterval(() => { hunter.newsTick().catch((e) => console.warn('trends failed:', e.message)); }, NEWS_MS));
   setTimeout(() => { hunter.newsTick().catch((e) => console.warn('trends failed:', e.message)); }, 5000);
   for (;;) {

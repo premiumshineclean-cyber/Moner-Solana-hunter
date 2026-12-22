@@ -13,7 +13,7 @@ export const SOL_MINT = 'So11111111111111111111111111111111111111112';
 const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 export const isMint = (s) => typeof s === 'string' && MINT_RE.test(s.trim());
 
-const ds = (path, limiter = 'dexscreener') => fetchJSON(`${DS}${path}`, { source: 'dexscreener', limiter });
+const ds = (path, limiter = 'dexscreener', request = {}) => fetchJSON(`${DS}${path}`, { source: 'dexscreener', limiter, ...request });
 
 // Discovery feeds. Each returns [{ mint, tag, boost? }] for Solana only, deduplicated.
 export async function discoveryFeeds() {
@@ -46,17 +46,18 @@ export async function discoveryFeeds() {
 // The busiest Solana pair per mint (≤30 mints per call). A chunk that fails
 // leaves its coins out; the call fails only when nothing could be read. With
 // `keepMs` those coins keep their last pair while it is younger than that:
-// for ranking, never for filling a trade.
+// for ranking, never for filling a trade. An answer up to `maxAgeMs` old is
+// used again.
 const lastPairs = new Map();
 const KEEP_PAIRS = 1500;
-export async function pairsFor(mints, { keepMs = 0 } = {}) {
+export async function pairsFor(mints, { keepMs = 0, maxAgeMs = 30_000, request = {} } = {}) {
   const out = new Map();
   let error = null;
   for (let i = 0; i < mints.length; i += 30) {
     const chunk = mints.slice(i, i + 30);
     let pairs;
     try {
-      pairs = await cached(`pairs:${chunk.join(',')}`, 30_000, async () => stamped(await ds(`/tokens/v1/solana/${chunk.join(',')}`, 'dexscreenerPairs')));
+      pairs = await cached(`pairs:${chunk.join(',')}`, maxAgeMs, async () => stamped(await ds(`/tokens/v1/solana/${chunk.join(',')}`, 'dexscreenerPairs', request)));
     } catch (e) {
       error = e;
       for (const m of keepMs > 0 ? chunk : []) {
@@ -81,6 +82,10 @@ export async function pairsFor(mints, { keepMs = 0 } = {}) {
   while (lastPairs.size > KEEP_PAIRS) lastPairs.delete(lastPairs.keys().next().value);
   return out;
 }
+
+// For a trade being opened or followed: asked now, with one short try, because
+// a late price is worth less than the next one.
+export const livePairs = (mints) => pairsFor(mints, { maxAgeMs: 0, request: { retries: 0, timeoutMs: 6000 } });
 
 export const searchPairs = (q) => ds(`/latest/dex/search?q=${encodeURIComponent(q)}`, 'dexscreenerPairs').then((r) => (r?.pairs || []).filter((p) => p.chainId === 'solana'));
 export const trendingMetas = () => cached('metas', 120_000, () => ds('/metas/trending/v1'));
