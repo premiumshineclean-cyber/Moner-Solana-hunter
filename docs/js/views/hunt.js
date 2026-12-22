@@ -6,47 +6,17 @@ import { html } from '../ui/dom.js';
 import * as f from '../ui/format.js';
 import { state, refreshAll } from '../state.js';
 import { db } from '../store.js';
-import { radar } from '../radarRuntime.js';
-import { buildPicks, comparePicks, PICK_STRONG } from '../engines/picks.js';
+import { PICK_STRONG } from '../engines/picks.js';
+import { KIND_AR, bestPicks, serverPicksOf, choosePicks } from '../phonePicks.js';
 import { nextAction } from '../engines/nextAction.js';
 import { strategyById } from '../ta/strategies.js';
 import { server, serverUrl, loadServer, watchServer } from '../data/server.js';
 import { progressLine, disclaimer, sidePill, stamp } from '../ui/parts.js';
 import { briefing, marketLine, liqDist } from './home.js';
 
-const KIND_AR = { perp: 'صفقة رافعة', launch: 'إطلاق جديد', meme: 'ميم كوين' };
 export const LEV_AR = { safe: 'آمنة', tight: 'ضيّقة', 'liq-first': 'بتتصفّى قبل الوقف', unavailable: 'مش متاحة' };
 
-function localPicks() {
-  const perps = state.perps?.results || [];
-  const memes = state.memes?.rows || [];
-  const launches = db.settings.radarLive ? radar.list('all') : [];
-  if (!perps.length && !memes.length) return null;
-  const board = server.snap?.paper?.perps?.board || [];
-  const paperByStrategy = Object.fromEntries(board.map((b) => [b.id, { n: b.n, expectancyR: b.expectancyR }]));
-  const r = buildPicks({ perps, memes, launches, now: Date.now(), paperByStrategy, settings: db.settings });
-  return { source: 'phone', at: Math.max(state.perps?.at || 0, state.memes?.at || 0), list: r.picks, compare: r.picks.length > 1 ? comparePicks(r.picks[0], r.picks[1]) : [] };
-}
-
-// The snapshot comes from outside the app: only well-formed picks, in-app links
-// and numeric scores get through.
-const hashHref = (h) => (typeof h === 'string' && /^#\/[\w\-./%]*$/.test(h) ? h : '#/');
-const okPick = (p) => p && KIND_AR[p.kind] && Array.isArray(p.parts) && Number.isFinite(Number(p.score));
-
-export function serverPicksOf(snap) {
-  const p = snap?.picks;
-  if (!Array.isArray(p?.list)) return null;
-  const list = p.list.filter(okPick).map((x) => ({ ...x, score: Math.round(Number(x.score)), href: hashHref(x.href) }));
-  return { source: 'server', at: Number(snap.scans?.at || p.at) || 0, list, compare: Array.isArray(p.compare) ? p.compare.filter((c) => typeof c === 'string') : [] };
-}
-const serverPicks = () => serverPicksOf(server.snap);
-
-// The newer scan wins; the phone's own scan, just made, usually is.
-export function choosePicks(local, remote) {
-  if (!local) return remote;
-  if (!remote) return local;
-  return remote.at > local.at ? remote : local;
-}
+export { serverPicksOf, choosePicks };
 
 const strategyName = (p) => p.strategyName || strategyById(p.strategy)?.name || p.strategy || '';
 
@@ -173,7 +143,7 @@ export function render() {
   const busy = state.perpsBusy || state.memesBusy;
   const first = !state.perps && !state.memes;
   const results = state.perps?.results || [];
-  const chosen = choosePicks(localPicks(), serverPicks());
+  const chosen = bestPicks();
   const list = chosen?.list || [];
   const best = list[0];
   const at = Math.max(state.perps?.at || 0, state.memes?.at || 0);

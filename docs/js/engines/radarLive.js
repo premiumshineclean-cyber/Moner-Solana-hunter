@@ -7,6 +7,7 @@ import { launchForensics, walletBuys, earlySignatures } from '../data/chain.js';
 import { pairsFor } from '../data/solana.js';
 import { screenToken, toRow } from './memes.js';
 import * as R from './radar.js';
+import { noteTrace } from './launchTrace.js';
 
 const DS = 'https://api.dexscreener.com';
 const KEEP = 400;
@@ -233,7 +234,7 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
       const pairs = await fetchJSON(`${DS}/tokens/v1/solana/${pick.map((l) => l.mint).join(',')}`, { source: 'dexscreener', limiter: 'dexscreenerPairs' });
       for (const l of pick) {
         const m = R.marketFromPairs(pairs, l.mint, t);
-        if (m) R.applyMarket(l, m);
+        if (m) { R.applyMarket(l, m); noteTrace(l, t); }
         rescore(l);
       }
       changed();
@@ -364,7 +365,7 @@ export function createRadar({ getSettings, onChange = () => {}, onAlert = () => 
     l.opened = true;
     const pairs = await fetchJSON(`${DS}/tokens/v1/solana/${mint}`, { source: 'dexscreener', limiter: 'dexscreenerPairs' });
     const m = R.marketFromPairs(pairs, mint, now());
-    if (m) R.applyMarket(l, m);
+    if (m) { R.applyMarket(l, m); noteTrace(l, now()); }
     const n = news.find((x) => x.mint === mint);
     if (n && !l.news) l.news = n.kind;
     rescore(l);

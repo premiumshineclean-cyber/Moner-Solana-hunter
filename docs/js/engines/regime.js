@@ -8,6 +8,7 @@ const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 const num = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : NaN);
 
 export const REGIME_AR = { on: 'السوق مساعد', neutral: 'السوق محايد', off: 'السوق ضدك' };
+export const regimeLevel = (score) => (score >= 25 ? 'on' : score <= -25 ? 'off' : 'neutral');
 
 const dirWord = (d) => (d > 0 ? 'صاعد' : d < 0 ? 'هابط' : 'محايد');
 
@@ -50,7 +51,7 @@ export function marketRegime({ perps = null, fng = null, global = null, now = Da
   else if (mood <= 20) parts.push({ key: 'mood', pts: -4, text: `خوف شديد (${mood}): السيولة ضعيفة` });
   if (!known) return null;
   const score = Math.round(clamp(parts.reduce((s, p) => s + p.pts, 0), -100, 100));
-  const level = score >= 25 ? 'on' : score <= -25 ? 'off' : 'neutral';
+  const level = regimeLevel(score);
   parts.sort((a, b) => Math.abs(b.pts) - Math.abs(a.pts));
   return { score, level, ar: REGIME_AR[level], known, parts, at: at || now };
 }

@@ -3,8 +3,13 @@
 // snapshot is read-only and public data only; the last one is kept on the
 // phone for the next visit.
 import { fetchJSON } from './http.js';
+import { isMint } from './solana.js';
 import { db } from '../store.js';
 import { set } from '../state.js';
+import { REGIME_AR, regimeLevel } from '../engines/regime.js';
+import { TREND, SRC_AR } from '../engines/narratives.js';
+import { WEIGHT_MIN, WEIGHT_MAX } from '../engines/score.js';
+import { oddsOf } from '../engines/outcomes.js';
 
 const KEY = 'moner.server';
 
@@ -49,6 +54,53 @@ export async function loadServer({ maxAgeMs = 30_000 } = {}) {
     set({ serverBusy: false, serverAt: server.at });
   }
   return server.snap;
+}
+
+// --- what the phone's own scoring takes from the server --------------------------
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+// How old each reading may be: the market turns within the hour, a story within
+// hours, and weights moved by weeks of results stand longer.
+const SHARE_MS = { market: 45 * MIN, hot: 2 * HOUR, weights: 72 * HOUR };
+const fin = (x) => typeof x === 'number' && Number.isFinite(x);
+const text = (x, max) => (typeof x === 'string' ? x.slice(0, max) : '');
+
+// The market around the trades, the world's hot words, the weights its results
+// moved, the first blocks it read and what each score did, so that a coin gets
+// the same score on the phone and on the server. The snapshot comes from
+// outside the app: only well-formed readings young enough to use get through,
+// and whatever is missing is null, never a guess.
+export function serverContext(snap = server.snap, now = Date.now()) {
+  const young = (at, max) => fin(at) && at <= now + 5 * MIN && now - at <= max;
+  const m = snap?.market;
+  const score = fin(m?.score) ? Math.max(-100, Math.min(100, Math.round(m.score))) : null;
+  const regime = score !== null && young(m.at, SHARE_MS.market) ? {
+    score,
+    level: regimeLevel(score),
+    ar: REGIME_AR[regimeLevel(score)],
+    at: m.at,
+    parts: (Array.isArray(m.parts) ? m.parts : []).filter((p) => fin(p?.pts)).slice(0, 6).map((p) => ({ key: text(p.key, 20), pts: p.pts, text: text(p.text, 160) })),
+  } : null;
+
+  const words = Array.isArray(snap?.trends?.match) ? snap.trends.match : [];
+  const hot = young(snap?.trends?.updatedAt, SHARE_MS.hot) && words.length ? words
+    .filter((w) => Array.isArray(w) && typeof w[0] === 'string' && w[0].length >= 2 && w[0].length <= 80 && Array.isArray(w[1]) && fin(w[2]))
+    .map(([term, sources, first]) => ({ term, key: term.replace(/ /g, ''), sources: sources.filter((x) => SRC_AR[x]), first, fresh: now - first <= TREND.freshMs, crypto: false, sample: null }))
+    : null;
+
+  const learned = snap?.outcomes?.learn;
+  const weights = learned && typeof learned === 'object' && young(snap.at, SHARE_MS.weights)
+    ? Object.fromEntries(['meme', 'launch', 'perp'].map((kind) => [kind, Object.fromEntries(Object.entries(learned[kind]?.weights || {}).filter(([, w]) => fin(w) && w >= WEIGHT_MIN && w <= WEIGHT_MAX))]))
+    : null;
+
+  const bundles = new Map();
+  for (const [mint, b] of Object.entries(snap?.bundles || {})) {
+    if (!isMint(mint) || !Array.isArray(b) || !fin(b[0]) || b[0] < 0 || b[0] > 100 || !(b[2] <= now + 5 * MIN)) continue;
+    const left = fin(b[1]) && b[1] >= 0 && b[1] <= 100 ? b[1] : b[0];
+    bundles.set(mint, { bundled: left, bundleBought: b[0], snipers: NaN, at: b[2] });
+  }
+  return { regime, hot, weights, bundles, oddsFor: (kind, x) => oddsOf(snap?.outcomes, kind, x) };
 }
 
 // A new address starts clean: nothing from the old server is shown as the new one's.

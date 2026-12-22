@@ -5,7 +5,7 @@ import { discoveryFeeds, pairsFor, rugReport, jupTokens, trench, ohlcv, poolStat
 import { health } from '../data/http.js';
 import { screenAr, buildScreenInput } from './memeSafety.js';
 import { memePlan } from './memePlan.js';
-import { buildFacts, memeConfidence, createMemory } from './facts.js';
+import { buildFacts, withManual, memeConfidence, createMemory } from './facts.js';
 import { judgeMeme } from './score.js';
 import { trendOf } from './narratives.js';
 import { count, TRADES, COINS } from '../ui/format.js';
@@ -181,7 +181,7 @@ export async function scanMemes({ settings = {}, manual = {}, onProgress = () =>
     const { raw, ...screened } = await screenToken(r, { manual: manual[r.mint], useTrench: s.useTrench !== false, onchain, mintAcc });
     Object.assign(r, screened);
     r.plan = memePlan({ price: r.priceUsd, candles: null, pair: r.pair, screenLevel: r.screen.level, settings });
-    r.facts = factsOf(r, { ...raw, gecko: pools.get(r.pairAddress) || null, mintAcc, onchain, now: Date.now() });
+    r.facts = withManual(factsOf(r, { ...raw, gecko: pools.get(r.pairAddress) || null, mintAcc, onchain, now: Date.now() }), manual[r.mint]);
     done += 1;
     onProgress(`الفحص الأمني ${done}/${top.length}: ${r.symbol}`);
   });
@@ -212,21 +212,6 @@ export async function chartRows(rows, settings = {}, { limit = 8, onChart = () =
   return n;
 }
 
-// Bundle and sniper shares read from the chain fill fields the other sources
-// left empty and replace an earlier on-chain reading; they never replace another
-// source. The user's own entries are applied after this and still win.
-export function applyOnchain(input, sources, onchain = {}) {
-  const inp = { ...input };
-  const src = { ...sources };
-  for (const [k, val] of Object.entries(onchain || {})) {
-    if (Number.isFinite(val) && (!(k in inp) || src[k] === 'onchain')) {
-      inp[k] = val;
-      src[k] = 'onchain';
-    }
-  }
-  return { input: inp, sources: src };
-}
-
 // Full analysis of one token (detail view, or a pasted contract address).
 export async function analyzeToken(mint, { settings = {}, manual, onchain = null, ctx = {} } = {}) {
   if (!isMint(mint)) throw new Error('عنوان العقد غير صالح');
@@ -249,7 +234,7 @@ export async function analyzeToken(mint, { settings = {}, manual, onchain = null
   Object.assign(row, screened);
   row.candles = candles;
   row.plan = memePlan({ price: row.priceUsd, candles, pair, screenLevel: row.screen.level, settings });
-  row.facts = factsOf(row, { ...raw, gecko: pools.get(row.pairAddress) || null, mintAcc, onchain, now: Date.now() });
+  row.facts = withManual(factsOf(row, { ...raw, gecko: pools.get(row.pairAddress) || null, mintAcc, onchain, now: Date.now() }), manual);
   judgeRows([row], ctx);
   return row;
 }

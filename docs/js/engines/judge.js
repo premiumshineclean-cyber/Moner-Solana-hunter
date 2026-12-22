@@ -3,7 +3,7 @@
 // trade gets: how complete the data is, ceilings nothing else can make up for,
 // one plain recommendation, the explosive potential and the levels.
 import { fact, confidenceOf, confidenceCap } from './quality.js';
-import { MEME_FACTORS, tally, verdictOf, sides, finishExplosive, RISK_AR } from './score.js';
+import { MEME_FACTORS, tally, verdictOf, sides, finishExplosive, staleCap, PRICE_FRESH_MS, RISK_AR } from './score.js';
 import { checklist, devBuyPct, bondingProgress } from './radar.js';
 import { traceShape, traceLevels } from './launchTrace.js';
 import { crowdFit } from './context.js';
@@ -46,6 +46,10 @@ export function launchConfidence(l, { now, regime = null } = {}) {
 
 const LAUNCH_STAGE_PTS = { zone: 6, base: 1, wait: 0, zoneQuiet: -2, chasing: -8, broken: -12, unknown: -3 };
 const LAUNCH_STAGE_CAP = { wait: 54, zoneQuiet: 54, chasing: 45, broken: 30, unknown: 54, base: 72 };
+
+// The radar reads a launch's price every half minute; one silent for this long
+// may already be somewhere else.
+const LAUNCH_FRESH_MS = 5 * MIN;
 
 // Points for the launch's first minutes, added to the radar's score.
 export function tracePart(l) {
@@ -99,6 +103,7 @@ export function judgeLaunch(l, parts, { now = Date.now(), regime = null, weights
     LAUNCH_STAGE_CAP[shape.stage] ? { key: 'stage', cap: LAUNCH_STAGE_CAP[shape.stage], text: shape.text, need: back } : null,
     cc < 100 ? { key: 'confidence', cap: cc, text: `الثقة بالبيانات ${conf.pct}% بس`, need: 'استنى بيانات أكمل' } : null,
     regime?.score <= -50 ? { key: 'market', cap: 58, text: 'السوق العام نازل بقوة' } : null,
+    staleCap(l.market?.at, now, LAUNCH_FRESH_MS, 'استنى الرادار يقرأ سعرها من جديد'),
   ];
   const t = tally(parts, { base: 0, weights, caps, max });
   return {
@@ -115,8 +120,6 @@ export function judgeLaunch(l, parts, { now = Date.now(), regime = null, weights
 }
 
 // --- leverage trades ----------------------------------------------------------------
-
-const SCAN_FRESH_MS = 15 * MIN;
 
 export function perpConfidence(r, ev, { now, scanAt = now, regime = null } = {}) {
   const at = scanAt || now;
@@ -159,7 +162,7 @@ export function judgePerp(r, parts, { ev = {}, plan, lev = null, now = Date.now(
   const cc = confidenceCap(conf.pct);
   const caps = [
     ...red.map((x) => ({ key: x.key, cap: x.cap, text: x.text })),
-    age > SCAN_FRESH_MS ? { key: 'stale', cap: 54, text: `الإشارة من فحص عمره ${Math.round(age / MIN)} دقيقة`, need: 'اكبس اصطاد لتتحدّث' } : null,
+    age > PRICE_FRESH_MS ? { key: 'stale', cap: 54, text: `الإشارة من فحص عمره ${Math.round(age / MIN)} دقيقة`, need: 'اكبس اصطاد لتتحدّث' } : null,
     r.cluster?.pick && r.cluster.pick !== r.coin ? { key: 'cluster', cap: 54, text: `نفس رهان ${r.cluster.pick}: خد وحدة بس`, need: `ادخل ${r.cluster.pick} بدالها` } : null,
     plan.rrNet < 1 ? { key: 'rr', cap: 50, text: `العائد بعد الرسوم ${plan.rrNet.toFixed(1)} من المخاطرة بس`, need: 'استنى سعر دخول أقرب للوقف' } : null,
     oos?.n >= 8 && oos.expectancyR < 0 ? { key: 'oos', cap: 54, text: 'الاستراتيجية خسرت بآخر فترة ما تدرّبت عليها', need: 'استنى ترجع تربح على الورق' } : null,

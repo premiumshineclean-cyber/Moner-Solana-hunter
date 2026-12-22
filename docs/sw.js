@@ -25,6 +25,7 @@ const SHELL = [
   'js/store.js',
   'js/monitor.js',
   'js/paperbook.js',
+  'js/phonePicks.js',
   'js/data/http.js',
   'js/data/hyperliquid.js',
   'js/data/solana.js',

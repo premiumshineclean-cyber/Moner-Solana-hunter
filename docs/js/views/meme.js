@@ -1,13 +1,16 @@
 import { html, copyText, toast, safeUrl, extLink } from '../ui/dom.js';
 import * as f from '../ui/format.js';
 import { db, addWatch, addJournal, setManual } from '../store.js';
-import { memeSettings } from '../state.js';
-import { analyzeToken, applyOnchain } from '../engines/memes.js';
+import { memeSettings, scoring } from '../state.js';
+import { analyzeToken, judgeRows } from '../engines/memes.js';
+import { memePlan } from '../engines/memePlan.js';
+import { withManual } from '../engines/facts.js';
+import { serverContext } from '../data/server.js';
 import { screenAr, FIELD_AR, REQUIRED } from '../engines/memeSafety.js';
 import { memeChart } from '../ui/chart.js';
 import { verdict, progressLine, errorNote, disclaimer } from '../ui/parts.js';
 import { rerender, currentHash } from '../ui/bus.js';
-import { launchForensics } from '../data/chain.js';
+import { launchForensics, firstBlock } from '../data/chain.js';
 
 let v = { mint: null };
 let charts = [];
@@ -16,12 +19,18 @@ const MANUAL_NUM = ['bundled_pct', 'snipers_pct', 'cluster_max_pct', 'insiders_p
 const MANUAL_BOOL = ['can_sell_tested', 'socials_recycled', 'copied_branding'];
 const SOURCE_AR = { rugcheck: 'RugCheck', dexscreener: 'DexScreener', trench: 'trench.bot', manual: 'إدخالك', onchain: 'فحص السلسلة' };
 
+// What the chain said about a coin's first block, read by the user's tap. The
+// server's own reading is used until then.
+const readings = new Map();
+
 async function load(mint) {
   v = { mint, data: null, error: null, loading: true };
   try {
-    const d = await analyzeToken(mint, { settings: memeSettings(), manual: db.manual[mint] });
+    const d = await analyzeToken(mint, { settings: memeSettings(), onchain: readings.get(mint) || serverContext().bundles.get(mint) || null, ctx: scoring() });
     if (v.mint !== mint) return;
     v.data = d;
+    d.auto = { input: d.input, sources: d.sources, facts: d.facts };
+    rescreen();
   } catch (e) {
     if (v.mint === mint) v.error = e.message || 'خطأ غير معروف';
   }
@@ -30,20 +39,17 @@ async function load(mint) {
   if (currentHash() === `#/meme/${encodeURIComponent(mint)}`) rerender();
 }
 
+// The open coin judged again with what the user filled in by hand on top of
+// what the sources said: the screen, the plan and the score.
 function rescreen() {
   const d = v.data;
-  const base = {};
-  for (const [k, val] of Object.entries(d.input)) if (d.sources[k] !== 'manual') base[k] = val;
-  const manual = db.manual[d.mint] || {};
-  const { input, sources } = applyOnchain(base, Object.fromEntries(Object.keys(base).map((k) => [k, d.sources[k]])), d.onchain);
-  for (const [k, val] of Object.entries(manual)) {
-    if (val === '' || val === null || val === undefined) continue;
-    input[k] = val;
-    sources[k] = 'manual';
-  }
-  d.input = input;
-  d.sources = sources;
-  d.screen = screenAr(input);
+  const manual = Object.fromEntries(Object.entries(db.manual[d.mint] || {}).filter(([, x]) => x !== '' && x !== null && x !== undefined));
+  d.input = { ...d.auto.input, ...manual };
+  d.sources = { ...d.auto.sources, ...Object.fromEntries(Object.keys(manual).map((k) => [k, 'manual'])) };
+  d.screen = screenAr(d.input);
+  d.plan = memePlan({ price: d.priceUsd, candles: d.candles, pair: d.pair, screenLevel: d.screen.level, settings: memeSettings() });
+  d.facts = withManual(d.auto.facts, manual);
+  judgeRows([d], scoring());
 }
 
 const fieldValue = (x) => (typeof x === 'boolean' ? (x ? 'نعم' : 'لا') : Number.isFinite(x) ? String(Math.round(x * 100) / 100) : String(x));
@@ -56,7 +62,7 @@ function manualForm(d) {
   return html`
     <form class="panel" data-submit="manual-screen" autocomplete="off">
       <h3>أكمل الفحص بنفسك</h3>
-      <p class="fine">عملة جديدة؟ <button type="button" class="btn small" data-act="meme-onchain" ${v.onchainBusy ? 'disabled' : ''}>${v.onchainBusy ? 'عم يقرأ السلسلة…' : 'املأ البنادل والقنّاصين من السلسلة'}</button> بيقرأ أول بلوكات العملة (إذا عملياتها أقل من 3000).</p>
+      <p class="fine">عملة جديدة؟ <button type="button" class="btn small" data-act="meme-onchain" ${v.onchainBusy ? 'disabled' : ''}>${v.onchainBusy ? 'عم يقرأ السلسلة…' : 'املأ البنادل والقنّاصين من السلسلة'}</button> بيقرأ بلوك إنشاء العملة وأول البلوكات بعده.</p>
       <p class="fine">هذه المعلومات لا تعطيها المصادر المجانية بشكل موثوق. خذها من ${extLink(`https://app.bubblemaps.io/sol/token/${d.mint}`, 'Bubblemaps')} أو ${extLink(`https://gmgn.ai/sol/token/${d.mint}`, 'GMGN')} ثم أدخلها هنا. اترك الحقل فارغاً إن لم تعرف.</p>
       <div class="grid2">
         ${nums.map((k) => html`<div class="field"><label for="m-${k}">${FIELD_AR[k]}</label><input id="m-${k}" name="${k}" type="number" inputmode="decimal" step="any" min="0" value="${m[k] ?? ''}"></div>`)}
@@ -209,6 +215,26 @@ export const submits = {
   },
 };
 
+// The bundles and snipers of a coin's first blocks. A coin with too many trades
+// to page back through its own history still gives its creation block, and the
+// bundle with it, through its bonding curve.
+async function readChain(mint) {
+  const rpcUrl = db.settings.rpcUrl;
+  const r1 = (x) => Math.round(x * 10) / 10;
+  const ok = (bought, now, extra, text) => ({ onchain: { bundled: r1(Number.isFinite(now) ? now : bought), bundleBought: r1(bought), snipers: NaN, at: Date.now(), ...extra }, kind: 'ok', text: `من السلسلة: البنادل اشترت ${r1(bought)}% بأول بلوك${now < bought ? ` وضل معها ${r1(now)}%` : ''}، ${text}` });
+  const r = await launchForensics(mint, { rpcUrl });
+  if (!r.error && !r.tooMany && !(r.bundlePartial ?? r.partial)) {
+    const seen = !(r.sniperPartial ?? r.partial);
+    return ok(r.bundlePct, r.bundleNowPct, { snipers: seen ? r1(r.sniperPct) : NaN, ...(typeof r.devSold === 'boolean' ? { devSold: r.devSold } : {}) }, `${seen ? `والقنّاصين ${r1(r.sniperPct)}%` : 'والقنّاصين ما انقرأوا كلهم'}${r.mayhem ? ' (عملة Mayhem: من المليار العام)' : ''}`);
+  }
+  const b = await firstBlock(mint, { rpcUrl });
+  if (b.tooMany) return { kind: 'warn', text: `العملة فيها أكثر من ${b.txCount} عملية: قديمة كثير لهالفحص` };
+  if (b.error) return { kind: 'err', text: b.error };
+  // A reading that missed part of the block can hide a bundle, never invent one.
+  if (b.partial && b.bundlePct < 10) return { kind: 'warn', text: `القراءة ناقصة: بنادل ${r1(b.bundlePct)}% على الأقل. ما عبّيناها لأن الحقيقة ممكن تكون أعلى، جرّب بعد شوي أو برابط RPC خاص` };
+  return ok(b.bundlePct, b.bundleNowPct, {}, 'والقنّاصين ما انقرأوا');
+}
+
 export const actions = {
   'meme-onchain': async () => {
     const d = v.data;
@@ -216,16 +242,11 @@ export const actions = {
     v.onchainBusy = true;
     rerender();
     try {
-      const r = await launchForensics(d.mint, { rpcUrl: db.settings.rpcUrl });
-      if (r.tooMany) toast(`العملة فيها أكثر من ${r.txCount} عملية: قديمة كثير لهالفحص`, 'warn');
-      else if (r.error) toast(r.error, 'err');
-      else if (r.partial) {
-        const lo = (x) => Math.round(x * 10) / 10;
-        toast(`القراءة ناقصة: بنادل ${lo(r.bundlePct)}% وقنّاصين ${lo(r.sniperPct)}% على الأقل. ما عبّيناهم لأن الحقيقة ممكن تكون أعلى، جرّب بعد شوي أو برابط RPC خاص`, 'warn');
-      } else {
-        d.onchain = { bundled_pct: Math.round(r.bundlePct * 10) / 10, snipers_pct: Math.round(r.sniperPct * 10) / 10 };
-        rescreen();
-        toast(`من السلسلة: بنادل ${d.onchain.bundled_pct}% وقنّاصين ${d.onchain.snipers_pct}%${r.mayhem ? ' (عملة Mayhem: من المليار العام)' : ''}`, 'ok');
+      const got = await readChain(d.mint);
+      toast(got.text, got.kind);
+      if (got.onchain) {
+        readings.set(d.mint, got.onchain);
+        if (v.mint === d.mint) await load(d.mint);
       }
     } catch (e) {
       toast(e.message || 'تعذّر فحص السلسلة', 'err');

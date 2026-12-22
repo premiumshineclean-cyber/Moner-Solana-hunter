@@ -8,7 +8,7 @@ import { setFetch, relaxLimits } from '../docs/js/data/http.js';
 import * as R from '../docs/js/engines/radar.js';
 import { launchForensics } from '../docs/js/data/chain.js';
 import { walletTokens } from '../docs/js/data/solana.js';
-import { applyOnchain } from '../docs/js/engines/memes.js';
+import { buildScreenInput } from '../docs/js/engines/memeSafety.js';
 
 relaxLimits();
 setFetch(globalThis.createMockFetch());
@@ -51,18 +51,16 @@ test('the wallet screen reads through the same RPC client', async () => {
   assert.ok(Array.isArray(w.tokens) && w.tokens.length > 0);
 });
 
-test('on-chain values fill gaps and never replace another source', () => {
-  const { input, sources } = applyOnchain(
-    { bundled_pct: 4, top10_pct: 20 },
-    { bundled_pct: 'trench', top10_pct: 'rugcheck' },
-    { bundled_pct: 9, snipers_pct: 12.5, insiders_pct: NaN },
-  );
-  assert.equal(input.bundled_pct, 4);
-  assert.equal(sources.bundled_pct, 'trench');
-  assert.equal(input.snipers_pct, 12.5);
-  assert.equal(sources.snipers_pct, 'onchain');
-  assert.ok(!('insiders_pct' in input), 'a value the chain could not read is left out');
-  const again = applyOnchain(input, sources, { snipers_pct: 7 });
-  assert.equal(again.input.snipers_pct, 7, 'a newer on-chain reading replaces the older one');
-  assert.equal(input.snipers_pct, 12.5, 'the inputs are not changed');
+test('on-chain values fill gaps, and of two bundle readings the larger is the risk', () => {
+  const trench = (pct) => ({ total_holding_percentage: pct });
+  const more = buildScreenInput({ trench: trench(4), onchain: { bundled: 9, snipers: 12.5 } });
+  assert.equal(more.input.bundled_pct, 9, 'the chain saw more');
+  assert.equal(more.sources.bundled_pct, 'onchain');
+  assert.equal(more.input.snipers_pct, 12.5);
+  assert.equal(more.sources.snipers_pct, 'onchain');
+  const less = buildScreenInput({ trench: trench(9), onchain: { bundled: 4, snipers: NaN } });
+  assert.equal(less.input.bundled_pct, 9, 'a smaller reading does not hide the larger');
+  assert.equal(less.sources.bundled_pct, 'trench');
+  assert.ok(!('snipers_pct' in less.input), 'a value the chain could not read is left out');
+  assert.equal(buildScreenInput({ trench: trench(9), onchain: { bundled: 4 }, manual: { bundled_pct: 2 } }).input.bundled_pct, 2, 'what the user checked by hand stands');
 });

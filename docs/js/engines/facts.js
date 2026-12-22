@@ -165,6 +165,27 @@ export function buildFacts({ pair = null, jup = null, rug = null, gecko = null, 
   return out;
 }
 
+// What the owner checked by hand (Bubblemaps, a test sell) stands over any
+// source, as it does in the safety screen, with the trust and the age of a
+// reading made by hand.
+const MANUAL = {
+  bundled_pct: 'bundled', snipers_pct: 'snipers', cluster_max_pct: 'cluster', insiders_pct: 'insiders', dev_prev_rugs: 'devRugs', dev_launch_count: 'devLaunches',
+  top10_pct: 'top10', max_single_holder_pct: 'maxHolder', dev_pct: 'devPct', mint_revoked: 'mintRevoked', freeze_revoked: 'freezeRevoked',
+};
+export function withManual(facts, manual, { now = Date.now(), at = now } = {}) {
+  if (!facts || !manual || typeof manual !== 'object') return facts;
+  const out = { ...facts };
+  const put = (key, v) => {
+    const f = resolve([fact(v, 'manual', at, 'slow')], { now });
+    if (f) out[key] = f;
+  };
+  for (const [k, key] of Object.entries(MANUAL)) if (typeof manual[k] === 'boolean' || fin(manual[k])) put(key, manual[k]);
+  if (typeof manual.honeypot === 'boolean') put('sellable', !manual.honeypot);
+  if (typeof manual.can_sell_tested === 'boolean') put('sellable', manual.can_sell_tested);
+  if (typeof manual.lp_burned_or_locked === 'boolean' && !facts.curve) put('lpPct', manual.lp_burned_or_locked ? 100 : 0);
+  return out;
+}
+
 // What a decision on a meme coin needs to know, and how much each part counts.
 export const MEME_FIELDS = [
   ['price', 'السعر', 6], ['txH1', 'عدد الصفقات', 5], ['exitLiq', 'السيولة الحقيقية', 10], ['top10', 'أعلى 10 حاملين', 12],

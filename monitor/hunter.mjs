@@ -577,6 +577,9 @@ export function createHunter({ radar = null, dir = null, persistent = false, now
         updatedAt: trends.updatedAt,
         feeds: Object.fromEntries(Object.entries(feedStatus).map(([k, v]) => [k, { ok: v.ok, fail: v.fail, items: v.items, at: v.at, error: v.error, pausedUntil: v.pausedUntil }])),
         hot: hot.slice(0, 30).map((h) => ({ term: h.term, heat: h.heat, rise: h.rise, sources: h.sources, fresh: h.fresh, first: h.first, crypto: h.crypto, sample: h.sample, launches: h.crypto ? 0 : N.countLaunches(h, recent, t) })),
+        // Every hot word a coin's name is matched against, so the phone gives a
+        // coin the same trend points as the server.
+        match: hotAll.filter((h) => !h.crypto && !h.grim).slice(0, 150).map((h) => [h.term, h.sources, h.first]),
         prelaunch: pre.map((p) => ({ term: p.term, heat: p.heat, sources: p.sources, whyAr: p.whyAr, fresh: p.fresh, first: p.first, sample: p.sample, launches: p.launches, exists: p.exists || null })),
         alerts: trendAlerts.slice(0, 20),
         early: { at: early.at, known: early.known, dropped: early.dropped, list: early.list, record: forecaster.summary() },

@@ -14,6 +14,11 @@ export const SCORE_BASE = 30;
 export const ENTER_MIN = 55;
 // Below this the data behind a trade is too thin to recommend it.
 export const CONFIDENT_MIN = 55;
+// A price older than this is no price to enter at, however complete the rest:
+// holders and locks barely move in an hour, a meme's price does.
+export const PRICE_FRESH_MS = 15 * 60_000;
+export const staleCap = (at, now, maxMs = PRICE_FRESH_MS, need = 'اكبس اصطاد لتتحدّث الأسعار') => (at > 0 && now - at > maxMs
+  ? { key: 'stale', cap: 54, text: `آخر سعر عنا من ${duration(now - at)}`, need } : null);
 
 export const VERDICTS = {
   enter: { ar: 'مناسبة للدخول' },
@@ -380,6 +385,7 @@ export function judgeMeme(m, { now = Date.now(), regime = null, weights = null, 
     lvl === 'caution' && warns >= 3 ? { key: 'warns', cap: 54, text: `${warns} تحذيرات بالفحص الأمني`, need: 'في تحذيرات كتير لتكون صفقة نظيفة' } : null,
     cc < 100 ? { key: 'confidence', cap: cc, text: `الثقة بالبيانات ${conf.pct}% بس${conf.missing.length ? `: ناقص ${conf.missing.slice(0, 2).map((x) => x.ar).join(' و')}` : ''}`, need: 'استنى بيانات أكمل' } : null,
     regime?.level === 'off' && regime.score <= -50 ? { key: 'market', cap: 62, text: 'السوق العام نازل بقوة', need: '' } : null,
+    staleCap(F.price?.at, now),
   ];
   const t = tally(factors, { weights, caps, max });
   return {

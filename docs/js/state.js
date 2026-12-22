@@ -2,9 +2,11 @@
 // app opens with yesterday's view instantly and refreshes in the background.
 import { db } from './store.js';
 import { scanPerps } from './engines/perps.js';
-import { scanMemes, MEME_DEFAULTS } from './engines/memes.js';
+import { scanMemes, chartRows, judgeRows, sortRows, MEME_DEFAULTS } from './engines/memes.js';
+import { marketRegime } from './engines/regime.js';
 import { fearGreed, globalMarket } from './data/solana.js';
 import { account } from './data/hyperliquid.js';
+import { server, serverContext, loadServer } from './data/server.js';
 import { autoTrack, advancePaper, paperList } from './paperbook.js';
 import { strategyBoard, pausedIds } from './engines/scoreboard.js';
 
@@ -66,7 +68,23 @@ export function memeSettings() {
   const s = db.settings;
   const out = { ...MEME_DEFAULTS };
   for (const k of Object.keys(MEME_DEFAULTS)) if (Number.isFinite(Number(s[k]))) out[k] = Number(s[k]);
-  return { ...out, accountUsd: s.accountUsd, memeAllocPct: s.memeAllocPct, memePerTradePct: s.memePerTradePct, jupiterKey: s.jupiterKey || '', useTrench: s.useTrench };
+  return { ...out, accountUsd: s.accountUsd, memeAllocPct: s.memeAllocPct, memePerTradePct: s.memePerTradePct, jupiterKey: s.jupiterKey || '', rpcUrl: s.rpcUrl || '', useTrench: s.useTrench };
+}
+
+// The market around every trade, from the newer of two readings: this phone's
+// own scan and the server's. Older than that, the market is unknown.
+const MARKET_MS = 45 * 60_000;
+export function market(now = Date.now(), theirs = serverContext(server.snap, now).regime) {
+  const at = state.perps?.at || 0;
+  const own = now - at <= MARKET_MS ? marketRegime({ perps: state.perps.results, fng: state.fng, global: state.global, now, at }) : null;
+  return own && theirs ? (theirs.at > own.at ? theirs : own) : own || theirs;
+}
+
+// What every judgement made on this phone takes, the same things the server's
+// own takes (monitor/hunter.mjs).
+export function scoring(now = Date.now()) {
+  const c = serverContext(server.snap, now);
+  return { now, regime: market(now, c.regime), hot: c.hot, weights: c.weights };
 }
 
 export async function runPerps() {
@@ -84,12 +102,28 @@ export async function runPerps() {
   }
 }
 
+// The coins come up as soon as they are screened and judged; the charts of the
+// best ones follow one by one, and with them where to enter, so the order can
+// still change until the scan says it is done.
+const CHARTS = 8;
 export async function runMemes() {
   if (state.memesBusy) return;
   set({ memesBusy: true, memesError: null });
   try {
-    const r = await scanMemes({ settings: memeSettings(), manual: db.manual, onProgress: (progress) => set({ progress }) });
-    set({ memes: r, memesBusy: false, progress: '' });
+    const settings = memeSettings();
+    const asked = Promise.race([loadServer({ maxAgeMs: 5 * 60_000 }), new Promise((r) => setTimeout(r, 5000))]);
+    const r = await scanMemes({
+      settings,
+      manual: db.manual,
+      onProgress: (progress) => set({ progress }),
+      enrich: async () => { await asked; return serverContext().bundles; },
+    });
+    const judge = () => { judgeRows(r.rows, scoring()); sortRows(r.rows); };
+    judge();
+    set({ memes: r });
+    const charted = await chartRows(r.rows, settings, { limit: CHARTS, onChart: (row, n, of) => set({ progress: `قراءة شارتات أفضل العملات ${n}/${of}: ${row.symbol}` }) });
+    judge();
+    set({ memes: { ...r, charted }, memesBusy: false, progress: '' });
     persist();
   } catch (e) {
     set({ memesBusy: false, memesError: e.message || 'تعذّر الفحص', progress: '' });
@@ -120,6 +154,7 @@ export async function refreshAll() {
   loadFng();
   loadGlobal();
   loadPositions();
+  loadServer({ maxAgeMs: 2 * 60_000 });
   await runPerps();
   await runMemes();
 }

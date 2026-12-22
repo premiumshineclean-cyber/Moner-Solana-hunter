@@ -42,6 +42,21 @@ export const FIT = {
 export const BANDS = [[0, 40], [40, 55], [55, 70], [70, 101]];
 export const bandOf = (score) => BANDS.findIndex(([a, b]) => score >= a && score < b);
 
+// How coins judged like this one did: the rate for its score band, pulled
+// toward the kind's overall rate so that a thin band does not boast.
+export function bandOdds(mine, all, band) {
+  if (!(mine?.n >= 25) || !(all?.n >= 50)) return null;
+  const pull = (k) => (mine[k] * mine.n + all[k] * 20) / (mine.n + 20);
+  return { n: mine.n, band, upPct: pull('upPct'), x2Pct: pull('x2Pct'), medHi: mine.medHi, medLo: mine.medLo };
+}
+
+// The same odds from the server's summary, for the phone.
+export function oddsOf(summary, kind, score) {
+  const b = bandOf(score);
+  const k = summary?.kinds?.[kind];
+  return k ? bandOdds(k.bands?.[b], k.all, BANDS[b]) : null;
+}
+
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -306,16 +321,9 @@ export function createOutcomes(saved = null, opts = {}) {
       return out;
     },
     weights: () => Object.fromEntries(Object.entries(st.kinds).map(([kind, k]) => [kind, { ...k.weights }])),
-    // How coins judged like this one did: the rate for its score band, pulled
-    // toward the kind's overall rate so that a thin band does not boast.
     oddsFor(kind, score) {
-      const b = bandOf(score);
       const all = st.done.filter((o) => o.kind === kind && fin(o.hi));
-      const mine = all.filter((o) => bandOf(o.s) === b);
-      if (mine.length < 25 || all.length < 50) return null;
-      const rate = (list, f) => list.filter(f).length / list.length;
-      const pull = (f) => ((rate(mine, f) * mine.length + rate(all, f) * 20) / (mine.length + 20)) * 100;
-      return { n: mine.length, band: BANDS[b], upPct: pull((o) => o.first === 'up'), x2Pct: pull((o) => o.hi >= 100), medHi: median(mine.map((o) => o.hi)), medLo: median(mine.map((o) => o.lo)) };
+      return bandOdds(group(all.filter((o) => bandOf(o.s) === bandOf(score))), group(all), BANDS[bandOf(score)]);
     },
     summary() {
       const kinds = {};
